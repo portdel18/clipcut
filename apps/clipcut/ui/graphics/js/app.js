@@ -4,9 +4,9 @@
 (() => {
 'use strict';
 const { $, store } = window.CS;
-const TOOLS = ['ul', 'mp', 'sp', 'sz', 'tl', 'nm', 'au', 'lt', 'th'];
+const TOOLS = ['ul', 'mp', 'sp', 'sz', 'tl', 'nm', 'au', 'lt', 'cl', 'th'];
 // Tabs in the top bar; a group is one tab holding several tools, with their own row of tabs under the top bar
-const GROUPS = { as: ['lt', 'th'] };
+const GROUPS = { as: ['lt', 'cl', 'th'] };
 const TABS = ['ul', 'mp', 'sp', 'sz', 'tl', 'nm', 'au', 'as'];
 const tools = window.CS.tools, L = window.CS.layout;
 const groupOf = id => Object.keys(GROUPS).find(g => GROUPS[g].includes(id));

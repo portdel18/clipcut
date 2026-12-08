@@ -46,6 +46,7 @@
   </header>
   <nav class="subtabs" id="subtabs-as" role="tablist" aria-label="Create Assets" hidden>
     <button class="subtab" role="tab" id="tab-lt" aria-controls="tool-lt" aria-selected="false">Lower Thirds</button>
+    <button class="subtab" role="tab" id="tab-cl" aria-controls="tool-cl" aria-selected="false">Closers</button>
     <button class="subtab" role="tab" id="tab-th" aria-controls="tool-th" aria-selected="false">Thumbnails</button>
   </nav>
   <div class="layout-bar" id="layout-bar" role="region" aria-label="Edit layout" hidden>
@@ -124,6 +125,18 @@
           </div>
           <div class="field text-only">
             <label class="check"><input type="checkbox" id="ul-quote"> Quote card: big quote mark and speaker</label>
+            <label class="check"><input type="checkbox" id="ul-dict"> Dictionary entry: the word, how to say it, and its definitions</label>
+          </div>
+          <div class="field text-only" id="ul-dict-f">
+            <label class="lbl" for="ul-dword">Word</label>
+            <input type="text" id="ul-dword" maxlength="60" placeholder="e.g. fil·i·bus·ter">
+            <div class="row2">
+              <div><label class="lbl" for="ul-dpron">Pronunciation <span class="tag">optional</span></label>
+                <input type="text" id="ul-dpron" maxlength="80" placeholder="/ˈfɪl.əˌbʌs.tər/"></div>
+              <div><label class="lbl" for="ul-dpos">Part of speech <span class="tag">optional</span></label>
+                <input type="text" id="ul-dpos" maxlength="40" placeholder="noun"></div>
+            </div>
+            <p class="hint">Type the definitions in the box above, one per line: two or more are numbered. Mark words in them as usual. The source line goes under the definitions.</p>
           </div>
           <div class="field text-only" id="ul-quote-f">
             <div class="row2">
@@ -1596,6 +1609,182 @@
       <div class="transport" data-player="lt"></div>
     </div>
   </section>
+  <!-- ===================== CLOSERS TOOL ===================== -->
+  <section class="tool" id="tool-cl" role="tabpanel" aria-labelledby="tab-cl" hidden>
+    <aside class="rack" aria-label="Closer settings">
+      <details class="sec">
+        <summary>Presets</summary>
+        <div class="sec-body" data-presets="cl"></div>
+      </details>
+
+      <details class="sec" open>
+        <summary>Logo</summary>
+        <div class="sec-body">
+          <div class="field">
+            <span class="lbl">Logo image</span>
+            <div class="btn-row">
+              <button class="btn small" id="cl-logo-pick" type="button">Choose logo</button>
+              <button class="btn small" id="cl-logo-clear" type="button" hidden>Remove</button>
+            </div>
+            <span class="fname" id="cl-logo-name"></span>
+            <input type="file" id="cl-logo-file" accept="image/*,.svg" hidden>
+            <p class="hint">A PNG or SVG with a transparent background looks best. You can also drop it on the preview. The logo isn't saved with your settings: choose it again next time.</p>
+          </div>
+          <div class="field">
+            <span class="lbl">Where the logo goes</span>
+            <div class="seg" role="radiogroup" aria-label="Where the logo goes">
+              <label><input type="radio" name="cl-logoat" value="center"><span>Middle</span></label>
+              <label><input type="radio" name="cl-logoat" value="beside"><span>Beside text</span></label>
+              <label><input type="radio" name="cl-logoat" value="corner"><span>Corner</span></label>
+              <label><input type="radio" name="cl-logoat" value="watermark"><span>Watermark</span></label>
+            </div>
+            <p class="hint" id="cl-rolenote"></p>
+          </div>
+          <div class="field" id="cl-corner-field">
+            <span class="lbl">Corner</span>
+            <div class="seg" role="radiogroup" aria-label="Corner">
+              <label><input type="radio" name="cl-corner" value="tl"><span>Top left</span></label>
+              <label><input type="radio" name="cl-corner" value="tr"><span>Top right</span></label>
+              <label><input type="radio" name="cl-corner" value="bl"><span>Bottom left</span></label>
+              <label><input type="radio" name="cl-corner" value="br"><span>Bottom right</span></label>
+            </div>
+          </div>
+          <div class="field"><label class="lbl" for="cl-logosize">Logo size</label>
+            <div class="range"><input type="range" id="cl-logosize" min="0.4" max="1.6" step="0.05"><output for="cl-logosize"></output></div></div>
+          <label class="check"><input type="checkbox" id="cl-tint"> Show the logo in one color</label>
+          <div class="field" id="cl-tintcolor-field">
+            <label class="lbl" for="cl-tintcolor">Logo color</label>
+            <div class="color"><input type="color" id="cl-tintcolor"><input type="text" id="cl-tintcolor-hex" maxlength="7" spellcheck="false" aria-label="Logo color hex"></div>
+          </div>
+        </div>
+      </details>
+
+      <details class="sec" open>
+        <summary>Message</summary>
+        <div class="sec-body">
+          <div class="field">
+            <label class="lbl" for="cl-line1">Main line <span class="tag">optional</span></label>
+            <input type="text" id="cl-line1" maxlength="80" placeholder="e.g. Thanks for watching">
+            <label class="check"><input type="checkbox" id="cl-caps1"> All capitals</label>
+          </div>
+          <div class="field">
+            <label class="lbl" for="cl-line2">Second line <span class="tag">optional</span></label>
+            <input type="text" id="cl-line2" maxlength="120" placeholder="e.g. Subscribe, a website, or @handle">
+          </div>
+          <div class="row2">
+            <div class="field"><label class="lbl" for="cl-font">Font</label>
+              <select id="cl-font">
+                <option value="Montserrat">Montserrat</option>
+                <option value="Inter">Inter</option>
+                <option value="Libre Franklin">Libre Franklin</option>
+                <option value="Oswald">Oswald</option>
+                <option value="Bebas Neue">Bebas Neue</option>
+                <option value="Playfair Display">Playfair Display</option>
+                <option value="Source Serif 4">Source Serif 4</option>
+              </select></div>
+            <div class="field"><label class="lbl" for="cl-size">Text size</label>
+              <div class="range"><input type="range" id="cl-size" min="0.6" max="1.6" step="0.05"><output for="cl-size"></output></div></div>
+          </div>
+        </div>
+      </details>
+
+      <details class="sec" open>
+        <summary>Animation</summary>
+        <div class="sec-body">
+          <div class="field"><label class="lbl" for="cl-style">Style</label>
+            <select id="cl-style">
+              <option value="reveal">Logo reveal: scales in with rings</option>
+              <option value="wipe">Panel wipe: color panels sweep across</option>
+              <option value="iris">Iris: a circle opens on the logo</option>
+              <option value="split">Split line: a line draws, parts slide out of it</option>
+              <option value="stripes">Stripes: slanted bands sweep through</option>
+              <option value="type">Type on: the message types itself</option>
+            </select></div>
+          <div class="row2">
+            <div class="field"><label class="lbl" for="cl-delay">Hold at start</label>
+              <div class="range"><input type="range" id="cl-delay" min="0" max="3" step="0.1"><output for="cl-delay"></output></div></div>
+            <div class="field"><label class="lbl" for="cl-indur">Animate in</label>
+              <div class="range"><input type="range" id="cl-indur" min="0.3" max="4" step="0.05"><output for="cl-indur"></output></div></div>
+          </div>
+          <div class="field"><label class="lbl" for="cl-hold">Time on screen</label>
+            <div class="range"><input type="range" id="cl-hold" min="0.5" max="15" step="0.1"><output for="cl-hold"></output></div></div>
+          <div class="field">
+            <span class="lbl">Ending</span>
+            <div class="seg" role="radiogroup" aria-label="Ending">
+              <label><input type="radio" name="cl-end" value="black"><span>Fade to black</span></label>
+              <label><input type="radio" name="cl-end" value="out"><span>Animate out</span></label>
+              <label><input type="radio" name="cl-end" value="hold"><span>Hold</span></label>
+            </div>
+          </div>
+          <div class="field" id="cl-outdur-field"><label class="lbl" for="cl-outdur">Ending length</label>
+            <div class="range"><input type="range" id="cl-outdur" min="0.2" max="3" step="0.05"><output for="cl-outdur"></output></div></div>
+        </div>
+      </details>
+
+      <details class="sec" open>
+        <summary>Colors and background</summary>
+        <div class="sec-body">
+          <div class="row2">
+            <div class="field"><label class="lbl" for="cl-text">Text</label>
+              <div class="color"><input type="color" id="cl-text"><input type="text" id="cl-text-hex" maxlength="7" spellcheck="false" aria-label="Text hex"></div></div>
+            <div class="field"><label class="lbl" for="cl-accent">Accent</label>
+              <div class="color"><input type="color" id="cl-accent"><input type="text" id="cl-accent-hex" maxlength="7" spellcheck="false" aria-label="Accent hex"></div></div>
+          </div>
+          <div class="field">
+            <span class="lbl">Background</span>
+            <div class="seg" role="radiogroup" aria-label="Background">
+              <label><input type="radio" name="cl-bgmode" value="gradient"><span>Gradient</span></label>
+              <label><input type="radio" name="cl-bgmode" value="solid"><span>Solid</span></label>
+              <label><input type="radio" name="cl-bgmode" value="transparent"><span>Transparent</span></label>
+            </div>
+          </div>
+          <div class="row2" id="cl-bgcolors">
+            <div class="field"><label class="lbl" for="cl-bg">Background color</label>
+              <div class="color"><input type="color" id="cl-bg"><input type="text" id="cl-bg-hex" maxlength="7" spellcheck="false" aria-label="Background color hex"></div></div>
+            <div class="field" id="cl-bg2-field"><label class="lbl" for="cl-bg2">Glow color</label>
+              <div class="color"><input type="color" id="cl-bg2"><input type="text" id="cl-bg2-hex" maxlength="7" spellcheck="false" aria-label="Glow color hex"></div></div>
+          </div>
+          <p class="hint">Panel wipe and Stripes also use the glow color for their second band.</p>
+        </div>
+      </details>
+
+      <details class="sec">
+        <summary>Sound</summary>
+        <div class="sec-body">
+          <div class="field">
+            <span class="lbl">Music or sting <span class="tag">optional</span></span>
+            <div class="btn-row">
+              <button class="btn small" id="cl-sound-pick" type="button">Choose sound</button>
+              <button class="btn small" id="cl-sound-clear" type="button" hidden>Remove</button>
+            </div>
+            <span class="fname" id="cl-sound-name"></span>
+            <input type="file" id="cl-sound-file" accept="audio/*" hidden>
+            <p class="hint">It plays from the start of the closer and fades out with the ending.</p>
+          </div>
+          <div class="field" id="cl-soundvol-field"><label class="lbl" for="cl-soundvol">Volume</label>
+            <div class="range"><input type="range" id="cl-soundvol" min="0" max="1" step="0.05"><output for="cl-soundvol"></output></div></div>
+          <div id="cl-media" hidden></div>
+        </div>
+      </details>
+
+      <details class="sec" open>
+        <summary>Output</summary>
+        <div class="sec-body" data-output="cl"></div>
+      </details>
+    </aside>
+
+    <div class="stage">
+      <div class="monitor-bar"><span id="cl-fmt"></span><span></span></div>
+      <div class="monitor" id="cl-monitor">
+        <div class="viewer" id="cl-viewer">
+          <canvas id="cl-canvas" aria-label="Closer preview"></canvas>
+          <canvas class="overlay" id="cl-guides" aria-hidden="true"></canvas>
+        </div>
+      </div>
+      <div class="track" id="cl-track" aria-hidden="true"></div>
+      <div class="transport" data-player="cl"></div>
+    </div>
+  </section>
 
   <!-- ===================== THUMBNAILS TOOL ===================== -->
   <section class="tool" id="tool-th" role="tabpanel" aria-labelledby="tab-th" hidden>
@@ -2061,6 +2250,7 @@
 <script src="js/numbers.js"></script>
 <script src="js/audiogram.js"></script>
 <script src="js/lowerthird.js"></script>
+<script src="js/closer.js"></script>
 <script src="js/thumbnail.js"></script>
 <script src="js/layout.js"></script>
 <script src="js/app.js"></script>
