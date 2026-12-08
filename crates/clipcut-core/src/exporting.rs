@@ -29,6 +29,34 @@ pub struct ExportChoice {
     pub loudness_on: bool,
 }
 
+/// A video format the Export dialog offers: H.264 everywhere; H.265 and AV1 where this
+/// computer's graphics card encodes them (NVIDIA NVENC, AMD AMF for H.265; AV1 on NVIDIA's RTX 40
+/// and later), for a smaller file at the same quality.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFormat {
+    /// `h264`, `hevc` or `av1`.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// In a line, for the dialog.
+    pub detail: &'static str,
+    /// Its bitrate for the same quality, as a share of H.264's.
+    pub share: f64,
+}
+
+/// The video formats this computer can export: H.264 first, then those its graphics card
+/// encodes.
+pub fn video_formats() -> Vec<VideoFormat> {
+    let mut v = vec![VideoFormat { id: "h264", name: "H.264", detail: "Plays everywhere", share: 1.0 }];
+    if filmcraft_export::available(filmcraft_export::Format::Hevc) {
+        v.push(VideoFormat { id: "hevc", name: "H.265 (HEVC)", detail: "About a third smaller; plays on phones, YouTube and most computers", share: 0.65 });
+    }
+    if filmcraft_export::available(filmcraft_export::Format::Av1) {
+        v.push(VideoFormat { id: "av1", name: "AV1", detail: "About half the size; YouTube and new devices play it, some older ones don't", share: 0.5 });
+    }
+    v
+}
+
 /// The loudness "Even out the loudness" sets the whole video to (integrated, ITU-R BS.1770):
 /// what TikTok, Instagram, YouTube and Spotify play at, so the video is neither turned down nor
 /// left quieter than the ones around it. The engine's limiter keeps the peaks 2 dB under full scale.
@@ -154,6 +182,16 @@ impl Studio {
     /// evened out to [`LOUDNESS_LUFS`] or not (`None`: as the choice starts,
     /// [`ExportChoice::loudness_on`]; never for a choice that doesn't offer it).
     pub fn export_as_with(&mut self, path: &str, choice: &str, hardware: bool, loudness: Option<bool>) -> Result<u64> {
+        self.export_in(path, choice, hardware, loudness, "h264")
+    }
+
+    /// [`Studio::export_as_with`] in video format `format` (one of [`video_formats`]' ids), at
+    /// the bitrate that keeps the quality. H.265 and AV1 are encoded only by graphics cards: without
+    /// `hardware` (the retry after the card's encoder failed) the video is H.264.
+    pub fn export_in(&mut self, path: &str, choice: &str, hardware: bool, loudness: Option<bool>, format: &str) -> Result<u64> {
+        let formats = video_formats();
+        let f = formats.iter().find(|f| f.id == format).ok_or_else(|| Error::Invalid(format!("this computer can't export {format} video: choose H.264")))?;
+        let (codec, share) = if hardware { (f.id, f.share) } else { ("h264", 1.0) };
         let c = self.export_choices()?.into_iter().find(|c| c.id == choice).ok_or_else(|| Error::Invalid(format!("there is no export called “{choice}”")))?;
         let fps = self.info()?.fps;
         // the GPU composites and encodes where the machine has one that can (a real adapter;
@@ -163,9 +201,16 @@ impl Studio {
         match c.id {
             "sound" => p["format"] = json!("wav"),
             "master" => p["format"] = json!("prores"),
-            "project" => p["format"] = json!("h264"),
+            "project" => {
+                p["format"] = json!(codec);
+                if codec != "h264" {
+                    // the engine's own default is H.264's: 0.2 bits a pixel
+                    let info = self.info()?;
+                    p["bitrateKbps"] = json!((f64::from(info.width) * f64::from(info.height) * info.fps * 0.2 / 1000.0 * share).round().max(500.0));
+                }
+            }
             id => {
-                p["format"] = json!("h264");
+                p["format"] = json!(codec);
                 p["width"] = json!(c.width);
                 p["height"] = json!(c.height);
                 p["fps"] = json!(fps);
@@ -175,7 +220,7 @@ impl Studio {
                     "youtube4k" => 45_000,
                     _ => 4_000,
                 };
-                p["bitrateKbps"] = json!(kbps);
+                p["bitrateKbps"] = json!((f64::from(kbps) * share).round());
             }
         }
         if c.loudness && loudness.unwrap_or(c.loudness_on) {
@@ -192,6 +237,13 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h264_is_always_offered_first() {
+        let v = video_formats();
+        assert_eq!(v.first().map(|f| f.id), Some("h264"));
+        assert!(v.iter().all(|f| f.share > 0.0 && f.share <= 1.0));
+    }
 
     #[test]
     fn sizes_keep_the_shape_in_even_numbers() {

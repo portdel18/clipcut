@@ -258,9 +258,23 @@ fn export_choices(app: tauri::State<'_, App>) -> Result<Vec<clipcut_core::Export
     lock(&app.studio).export_choices().map_err(|e| e.to_string())
 }
 
+/// The video formats this computer exports: H.264, and H.265 / AV1 where its graphics card
+/// encodes them. Asking the card the first time can take a moment, so not on the main thread.
 #[tauri::command]
-fn export_as(path: String, choice: String, hardware: Option<bool>, loudness: Option<bool>, app: tauri::State<'_, App>) -> Result<u64, String> {
-    lock(&app.studio).export_as_with(&path, &choice, hardware.unwrap_or(true), loudness).map_err(|e| e.to_string())
+async fn export_formats() -> Result<Vec<clipcut_core::VideoFormat>, String> {
+    blocking(|| Ok(clipcut_core::video_formats())).await
+}
+
+#[tauri::command]
+fn export_as(
+    path: String,
+    choice: String,
+    hardware: Option<bool>,
+    loudness: Option<bool>,
+    format: Option<String>,
+    app: tauri::State<'_, App>,
+) -> Result<u64, String> {
+    lock(&app.studio).export_in(&path, &choice, hardware.unwrap_or(true), loudness, format.as_deref().unwrap_or("h264")).map_err(|e| e.to_string())
 }
 
 /// Pictures the graphics card's encoder has encoded in this run (read before and after an export:
@@ -576,6 +590,7 @@ fn main() {
             export,
             export_status,
             export_choices,
+            export_formats,
             export_as,
             hardware_frames,
             export_counters,

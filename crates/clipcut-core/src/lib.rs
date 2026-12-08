@@ -67,7 +67,7 @@ pub use channels::{ChannelLevels, ChannelsView};
 pub use colour::{ADJUST, ColourView, looks};
 pub use colour_check::{ColourReport, ColourVideo, Saturation, colour_check};
 pub use ducking::DUCK_DB;
-pub use exporting::{ExportChoice, LOUDNESS_LUFS};
+pub use exporting::{ExportChoice, LOUDNESS_LUFS, VideoFormat, video_formats};
 pub use graphics::{GRAPHIC_FILE, GRAPHIC_SOUND, read_graphic};
 pub use key::KeyView;
 pub use keyframes::{ANIMATABLE, KeyTrack};

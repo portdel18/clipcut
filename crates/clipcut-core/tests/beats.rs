@@ -133,6 +133,14 @@ fn export_choices_size_the_video_for_where_it_goes() {
     // what is refused
     assert!(s.export_as("x.mp4", "vhs").is_err());
     assert!(s.export_as("x.mp4", "sound").is_err(), "sound goes in a .wav");
+    assert!(s.export_in("x.mp4", "social", true, None, "vp9").is_err(), "a format not offered");
+    let formats = clipcut_core::video_formats();
+    for f in ["hevc", "av1"] {
+        if !formats.iter().any(|x| x.id == f) {
+            let e = s.export_in("x.mp4", "social", true, None, f).unwrap_err().to_string();
+            assert!(e.contains("H.264"), "a format this computer can't encode says what to choose: {e}");
+        }
+    }
 }
 
 /// Waits for export job `job` and returns its status.
