@@ -455,6 +455,153 @@ async function openProject() {
   if (tl) { resetView(); apply(tl, { fit: true }); }
 }
 
+/* ---------- the projects home screen ----------
+   Every project (Documents\ClipCut and the ones opened from elsewhere), newest first, with a
+   picture of each; it shows at start (unless ClipCut was started with files) and from Projects. */
+const HOME = { urls: [], token: 0 };
+const homeOpen = () => !$('#home').hidden;
+function ago(sec) {
+  if (!sec) return '';
+  const d = Date.now() / 1000 - sec;
+  if (d < 60) return 'Just now';
+  if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
+  if (d < 86400 * 7) return `${Math.floor(d / 86400)} day${d < 86400 * 2 ? '' : 's'} ago`;
+  return new Date(sec * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+async function showHome() {
+  if (S.playing) await pause();
+  await flushSave();
+  $('#home').hidden = false;
+  $('#home-back').hidden = !has();
+  await renderHome();
+}
+function hideHome() {
+  $('#home').hidden = true;
+  closeMenu();
+  HOME.urls.forEach(u => URL.revokeObjectURL(u));
+  HOME.urls = [];
+}
+async function renderHome() {
+  const token = ++HOME.token;
+  let cards = [];
+  try { cards = await invoke('list_projects'); } catch (e) { toast(e, true); }
+  if (token !== HOME.token) return;
+  HOME.urls.forEach(u => URL.revokeObjectURL(u));
+  HOME.urls = [];
+  const grid = $('#home-grid');
+  grid.innerHTML = '';
+  $('#home-empty').hidden = cards.length > 0;
+  for (const c of cards) {
+    const el = document.createElement('div');
+    el.className = 'home-card' + (c.open ? ' open' : '');
+    el.setAttribute('role', 'listitem');
+    el.tabIndex = 0;
+    el.dataset.path = c.path;
+    el.innerHTML = '<div class="pic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/></svg></div><div class="meta"><strong></strong><span></span></div><button class="more" aria-label="More for this project" title="Rename, duplicate, delete">⋯</button>';
+    el.querySelector('strong').textContent = c.name;
+    el.querySelector('.meta span').textContent = [c.open ? 'Open now' : ago(c.modified), c.length ? fmtLen(c.length) : ''].filter(Boolean).join(' · ');
+    if (c.picture) {
+      invoke('project_picture', { path: c.path }).then(bytes => {
+        if (token !== HOME.token) return;
+        const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+        HOME.urls.push(url);
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = url;
+        el.querySelector('.pic').replaceChildren(img);
+      }).catch(() => {});
+    }
+    const menu = e => { e.preventDefault(); e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); showMenu(e.type === 'contextmenu' ? e.clientX : r.left, e.type === 'contextmenu' ? e.clientY : r.bottom + 4, projectMenu(c, el)); };
+    el.querySelector('.more').addEventListener('click', menu);
+    el.addEventListener('contextmenu', menu);
+    el.addEventListener('click', e => { if (!e.target.closest('.more, input')) openFromHome(c); });
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === el) openFromHome(c); });
+    grid.appendChild(el);
+  }
+}
+function projectMenu(c, el) {
+  return [
+    { id: 'open', label: c.open ? 'Back to editing' : 'Open', fn: () => openFromHome(c) },
+    { id: 'rename', label: 'Rename', fn: () => renameInline(el.querySelector('strong'), c.name, name => renameProject(c.path, name)) },
+    { id: 'duplicate', label: 'Duplicate', fn: async () => {
+      try { await invoke('duplicate_project', { path: c.path }); toast(`Made a copy of ${c.name}`); renderHome(); } catch (e) { toast(e, true); }
+    } },
+    { id: 'reveal', label: 'Show in folder', fn: () => invoke('reveal', { path: c.path }).catch(e => toast(e, true)) },
+    '-',
+    { id: 'delete', label: 'Move to the Recycle Bin', disabled: c.open, fn: async () => {
+      try { await invoke('delete_project', { path: c.path }); toast(`${c.name} moved to the Recycle Bin`); renderHome(); } catch (e) { toast(e, true); }
+    } },
+  ];
+}
+async function openFromHome(c) {
+  if (c.open) { hideHome(); return; }
+  const tl = await run('open_project', { path: c.path });
+  if (tl) { resetView(); apply(tl, { fit: true }); hideHome(); }
+}
+/** Turns `el`'s text into a box to type a new name in; Enter keeps it, Esc puts it back. */
+function renameInline(el, current, done) {
+  const box = document.createElement('input');
+  box.type = 'text';
+  box.className = 'rename';
+  box.value = current;
+  box.maxLength = 80;
+  box.setAttribute('aria-label', 'New name');
+  el.replaceWith(box);
+  box.focus(); box.select();
+  let finished = false;
+  const finish = keep => {
+    if (finished) return;
+    finished = true;
+    box.replaceWith(el);
+    const name = box.value.trim();
+    if (keep && name && name !== current) done(name);
+  };
+  box.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Escape') finish(false);
+  });
+  box.addEventListener('blur', () => finish(true));
+  box.addEventListener('click', e => e.stopPropagation());
+}
+async function renameProject(path, name) {
+  try {
+    await invoke('rename_project', { path, name });
+    const tl = await invoke('timeline');
+    S.tl.project = tl.project;
+    renderProject();
+    if (homeOpen()) renderHome();
+  } catch (e) { toast(e, true); }
+}
+/** The project name in the top bar: rename it, Save as, or go to every project. */
+async function projectNameMenu() {
+  if (!has()) { showHome(); return; }
+  const r = $('#project-name').getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [
+    { id: 'rename', label: 'Rename', fn: async () => {
+      // the first save gives it a file to rename
+      if (!S.tl.project.path) await saveNow();
+      if (!S.tl.project.path) return;
+      renameInline($('#project-name'), projectName(), name => renameProject(S.tl.project.path, name));
+    } },
+    { id: 'save-as', label: 'Save as…', keys: 'save-as', fn: () => saveProjectAs() },
+    '-',
+    { id: 'projects', label: 'All projects', keys: 'projects', fn: () => showHome() },
+  ]);
+}
+async function saveProjectAs() {
+  if (!has()) return;
+  await flushSave();
+  try {
+    const p = await invoke('save_project_as');
+    if (p) { S.tl.project = p; renderProject(); toast(`Saved as ${projectName()}`); }
+  } catch (e) { toast(e, true); }
+}
+document.addEventListener('keydown', e => {
+  if (homeOpen() && e.key === 'Escape' && has() && !MENU.el && !typingTarget(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); hideHome(); }
+}, true);
+
 /* ---------- the canvas's shape ---------- */
 const RATIOS = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5] };
 function ratioName(w, h) {
@@ -4953,7 +5100,11 @@ wireStill();
 click('#play-btn', toggle);
 click('#export-btn', exportClip);
 click('#new-btn', newProject);
-click('#open-btn', openProject);
+click('#open-btn', showHome);
+click('#project-name', projectNameMenu);
+click('#home-new', async () => { await newProject(); hideHome(); });
+click('#home-open', async () => { await openProject(); if (has()) hideHome(); });
+click('#home-back', hideHome);
 click('#undo-btn', undo);
 click('#redo-btn', redo);
 click('#split-btn', split);
@@ -5366,6 +5517,8 @@ const ACTIONS = [
   { group: 'Timeline', id: 'zoom-fit', label: 'Fit the whole video', keys: ['Ctrl+0'], fn: () => fitZoom() },
   { group: 'Project', id: 'new', label: 'New project', keys: ['Ctrl+N'], fn: () => newProject() },
   { group: 'Project', id: 'open', label: 'Open a project', keys: ['Ctrl+O'], fn: () => openProject() },
+  { group: 'Project', id: 'projects', label: 'All projects', keys: ['Ctrl+Shift+O'], fn: () => showHome() },
+  { group: 'Project', id: 'save-as', label: 'Save the project as…', keys: ['Ctrl+Shift+S'], fn: () => saveProjectAs() },
   { group: 'Project', id: 'save', label: 'Save now', keys: ['Ctrl+S'], fn: () => { saveNow(); } },
   { group: 'Project', id: 'import', label: 'Import media', keys: ['Ctrl+I'], fn: () => importClips() },
   { group: 'Project', id: 'export', label: 'Export', keys: ['Ctrl+E'], fn: () => exportClip() },
@@ -5722,6 +5875,8 @@ renderTextStyles();
 invoke('restore').then(r => {
   apply(r.timeline, { fit: true });
   if (r.errors.length) toast(r.errors.join('\n'), true);
+  // the home screen first, with the last project open behind it (not when started with files)
+  if (!r.from_files) showHome();
 }).catch(e => {
   toast(e, true);
   invoke('timeline').then(tl => apply(tl, { fit: true })).catch(() => {});

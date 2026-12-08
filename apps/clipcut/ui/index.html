@@ -11,14 +11,14 @@
   <header class="top">
     <button class="brand" id="about-btn" title="About ClipCut and updates"><img src="logo.png" alt="" width="22" height="22"><span>ClipCut</span></button>
     <div class="project">
-      <span class="title" id="project-name">Untitled</span>
+      <button class="title" id="project-name" title="Rename, Save as…">Untitled</button>
       <span class="save-state" id="save-state" aria-live="polite"></span>
     </div>
     <div class="top-actions">
       <button class="btn update" id="update-btn" hidden title="A newer ClipCut is ready to install">Update</button>
       <button class="tool keys-btn" id="keys-btn" data-tip="Keyboard shortcuts: see and change the keys" data-keys="shortcuts" aria-label="Keyboard shortcuts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M6 14h1M9 14h6M16.5 14h1"/></svg></button>
       <button class="btn" id="new-btn" data-tip="Start a new project" data-keys="new">New</button>
-      <button class="btn" id="open-btn" data-tip="Open a saved project" data-keys="open">Open</button>
+      <button class="btn" id="open-btn" data-tip="All your projects" data-keys="projects">Projects</button>
       <button class="btn primary" id="export-btn" disabled data-tip="Export" data-keys="export">Export</button>
     </div>
   </header>
@@ -392,6 +392,20 @@
     <span class="meta" id="graphics-note">Made with Clip Studio. <b>Add to video</b> puts the graphic on a lane at the playhead.</span>
   </header>
   <iframe id="graphics-frame" title="Graphics (Clip Studio)"></iframe>
+</section>
+<section class="home" id="home" aria-label="Projects" hidden>
+  <header class="home-bar">
+    <img src="logo.png" alt="" width="22" height="22"><strong>ClipCut</strong>
+    <span class="grow"></span>
+    <button class="btn" id="home-open" title="Open a project saved somewhere else">Open from elsewhere…</button>
+    <button class="btn" id="home-back" title="Back to the project you were editing (Esc)" hidden>Back to editing</button>
+  </header>
+  <div class="home-body">
+    <button class="home-new" id="home-new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><strong>New project</strong><span>Start with an empty timeline, then import or drop your videos</span></button>
+    <h2>Projects</h2>
+    <div class="home-grid" id="home-grid" role="list"></div>
+    <p class="hint" id="home-empty" hidden>Your projects show here. ClipCut keeps them in Documents\ClipCut.</p>
+  </div>
 </section>
 <script src="cs-shim.js"></script>
 <script src="graphics/js/platforms.js"></script>
