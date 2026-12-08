@@ -73,10 +73,10 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
 - Shuttle (J K L): each press steps through `SHUTTLE` (1, 1.25, 1.5, 1.75, 2, 3… 8) via
   `shuttle(rate)`; forward speeds are the real player at that speed (`play(speed)`: the sound is
   time-stretched with its pitch kept by `clipcut_core::Stretcher`, our own WSOLA in
-  `clipcut-core/src/wsola.rs`, the clock runs `speed` seconds a
-  second, `ahead.rs` renders every `ceil(speed)`-th frame); backward runs the playhead on the wall
-  clock (`S.rate` < 0) and shows frames silently. Timeline thumbnails are a decode
-  of the same video, so none are fetched while playing (`pumpThumbs`): tiles borrow a cached
+  `clipcut-core/src/wsola.rs`, the clock runs `speed` seconds a second, `ahead.rs` renders
+  every `ceil(speed)`-th frame, quick pictures from 3×); backward runs the playhead on the wall
+  clock (`S.rate` < 0) and shows frames silently. Timeline thumbnails are a decode of the same
+  video, so none are fetched while playing (`pumpThumbs`): tiles borrow a cached
   picture from a wider zoom until it stops.
 - Edits stop playback (the player plays a snapshot of the sequence), except mixer changes:
   `set_mixer` hands the playing `Player` a new feed (`Player::update`) so faders are heard as they
@@ -158,8 +158,22 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   (~7 ms each) though only every other one is shown. `GopCache` now tells the decoder playback's
   rhythm (`keep_for`: the step between recent draft requests, in frames; `VideoDecoder::set_keep`,
   `Keep::wants`) and Media Foundation decodes the others without reading them back (`left_out`,
-  "not read back" in the decoder notes). An exact request for a sample fed in draft mode starts
-  again (`draft_to`), so a paused frame is the one asked for.
+  "not read back" in the decoder notes). Any run-up to a picture far into a GOP (a paused frame
+  after a click, a seek, playback starting there) reads back only the last `RUN_UP_KEPT` (15)
+  pictures before it (`run_up_from`, `Keep::from`); a request for one left out starts again
+  (`left_before` in `continues`). An exact request for a sample fed in draft mode starts again
+  (`draft_to`), so a paused frame is the one asked for.
+- Quick pictures (the engine's `cancel::with_scrub`): while the playhead is dragged
+  (`scrubFrom` sets `S.scrubbing`, `frame`'s `scrub`) and in fast-forward from 3×
+  (`ahead::QUICK_FROM`, `Ahead`'s `quick`). `GopCache::scrub_frame` decodes on when the running
+  decoder is within `SCRUB_REACH` (8) samples; else, when it would start again, the latest cached
+  picture at or before the playhead if nearer than the sync sample; else one bounded step towards
+  the playhead (as many samples as fit in `SCRUB_TIME`, 40 ms, at the decoder's measured pace,
+  `State::scrub_steps`, at most 32; only its last pictures read back) whose newest picture stands
+  in, the decoder kept running so the next request moves on. The drag's end asks for the exact
+  frame. Nothing above the decoder caches video frames by time, so a stand-in never outlives the
+  drag. On 1080p60 with 4 s GOPs here (`shuttle_smoothness` in `ahead.rs`, by hand), 4× went from
+  10 to 23 new pictures a second and 8× from 5 to 17.
 - The 0.4.9 report: decode 63 fps but the player drew 2.7 of 30 (0.4.8: 21), not reproduced here
   (no Media Foundation; drawing on the CPU is as before, ~100 ms a 1080×1920 HLG picture on 4
   cores). Since then the check's player line also gives one worker in order, the drawing alone,
