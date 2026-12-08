@@ -338,19 +338,30 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
         self.0.render(project, seq, t, opts, sources)
     }
 
-    fn render_8bit(
+    fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+        self.0.caps()
+    }
+
+    fn render_rgba8(
         &mut self,
         project: &filmcraft_project::Project,
         seq: filmcraft_project::ItemId,
         t: filmcraft_time::Tick,
         opts: filmcraft_render::RenderOptions,
         sources: &dyn filmcraft_render::SourceProvider,
-        nv12: bool,
-    ) -> Option<filmcraft_export::Rendered8> {
-        Some(match self.0.render_8bit(project, seq, t, opts, sources, nv12)? {
-            filmcraft_gpu::Export8::Bytes { data, .. } => filmcraft_export::Rendered8::Bytes(data),
-            filmcraft_gpu::Export8::Image(img) => filmcraft_export::Rendered8::Image(img),
-        })
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        self.0.render_rgba8(project, seq, t, opts, sources)
+    }
+
+    fn render_nv12(
+        &mut self,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        self.0.render_nv12(project, seq, t, opts, sources)
     }
 }
 

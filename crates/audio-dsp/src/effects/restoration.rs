@@ -1,6 +1,6 @@
 //! Restoration: DeHum (harmonic notch comb) and DeNoise (STFT spectral gating).
 
-use super::stft::{Spectral, StftChannel, fft_size};
+use super::stft::{Pairing, Plan, Spectral, StftChannel, fft_size, stream};
 use crate::biquad::{Biquad, Coeffs, FilterType};
 use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_to_gain, param_plumbing};
 
@@ -117,10 +117,19 @@ struct NoiseState {
     started: bool,
     /// Frames of real sound (not digital silence) analysed so far.
     seen: usize,
+    /// Whether each of the last `n` input samples was digital silence (a ring at `hist_at`),
+    /// how many were, and where the channel's STFT is in its hop: frames are told apart from
+    /// silence the way the analysis window sees them.
+    hist: Vec<bool>,
+    hist_at: usize,
+    quiet: usize,
+    pos: usize,
+    /// Each frame of the current block: mostly digital silence?
+    silent: std::collections::VecDeque<bool>,
 }
 
 impl NoiseState {
-    fn new(bins: usize) -> Self {
+    fn new(bins: usize, n: usize) -> Self {
         NoiseState {
             psd: vec![0.0; bins],
             cur_min: vec![f32::INFINITY; bins],
@@ -130,6 +139,27 @@ impl NoiseState {
             gains: vec![1.0; bins],
             started: false,
             seen: 0,
+            // the analysis window starts out zeroed
+            hist: vec![true; n],
+            hist_at: 0,
+            quiet: n,
+            pos: 0,
+            silent: std::collections::VecDeque::new(),
+        }
+    }
+    /// Follow one input sample; at the end of a hop note whether that frame is mostly silence.
+    fn note(&mut self, x: f32, hop: usize) {
+        let n = self.hist.len();
+        let s = x.abs() < SILENCE;
+        if let Some(h) = self.hist.get_mut(self.hist_at) {
+            let old = std::mem::replace(h, s);
+            self.quiet = (self.quiet + usize::from(s)).saturating_sub(usize::from(old));
+        }
+        self.hist_at = (self.hist_at + 1) % n.max(1);
+        self.pos += 1;
+        if self.pos >= hop {
+            self.pos = 0;
+            self.silent.push_back(self.quiet > n / 16);
         }
     }
     fn reset(&mut self) {
@@ -141,6 +171,11 @@ impl NoiseState {
         self.frames_in_sub = 0;
         self.started = false;
         self.seen = 0;
+        self.hist.iter_mut().for_each(|v| *v = true);
+        self.hist_at = 0;
+        self.quiet = self.hist.len();
+        self.pos = 0;
+        self.silent.clear();
     }
 }
 
@@ -185,7 +220,7 @@ impl DeNoise {
             warm: ((WARM_S * sample_rate / hop as f32).round() as usize).max(1),
             spec: Spectral::new(n, true),
             stft: vec![StftChannel::new(n); ch],
-            noise: vec![NoiseState::new(bins); ch],
+            noise: vec![NoiseState::new(bins, n); ch],
             smoothed_gains: vec![1.0; bins],
             floor: 1.0,
             thr: 1.0,
@@ -214,70 +249,81 @@ impl AudioEffect for DeNoise {
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let len = block_len(channels);
-        let nch = channels.len().min(self.stft.len());
         let (n, hop, sub_frames, warm) = (self.n, self.hop, self.sub_frames, self.warm);
         let (floor, thr, release) = (self.floor, self.thr, self.release);
         let scale = 1.0 / (n as f32 * 2.0);
-        for ch in 0..nch {
-            let st = &mut self.noise[ch];
-            let spec = &mut self.spec;
-            let sg = &mut self.smoothed_gains;
-            let mut frame = |input: &[f32], out: &mut [f32]| {
-                spec.analyse(input);
-                let bins = n / 2 + 1;
-                // Digital silence (before a clip starts, or the analysis window still filling) is not
-                // the noise floor: learning it would hold the estimate at zero, and nothing be
-                // reduced, until it left the minimum window.
-                let silent = input.iter().filter(|v| v.abs() < SILENCE).count() > input.len() / 16;
-                if !silent {
-                    for k in 0..bins {
-                        let p = spec.re[k] * spec.re[k] + spec.im[k] * spec.im[k];
-                        st.psd[k] = if st.started { PSD_SMOOTH * st.psd[k] + (1.0 - PSD_SMOOTH) * p } else { p };
-                        st.cur_min[k] = st.cur_min[k].min(st.psd[k]);
-                    }
-                    st.started = true;
-                    st.frames_in_sub += 1;
-                    st.seen = st.seen.saturating_add(1);
-                }
-                // until a little real sound has been heard there is no floor yet: let it through
-                let learning = st.seen < warm;
-                let rotate = !silent && st.frames_in_sub == sub_frames;
-                for k in 0..bins {
-                    let mut m = st.cur_min[k];
-                    for u in 0..MS_SUBWINDOWS {
-                        m = m.min(st.ring[u * bins + k]);
-                    }
-                    let noise = m * MS_BIAS;
-                    let target = if learning || st.psd[k] > noise * thr { 1.0 } else { floor };
-                    let g = &mut st.gains[k];
-                    let c = if target > *g { 0.7 } else { release };
-                    *g += (target - *g) * c;
-                    if rotate {
-                        st.ring[st.ring_pos * bins + k] = st.cur_min[k];
-                        st.cur_min[k] = f32::INFINITY;
-                    }
-                }
-                if rotate {
-                    st.ring_pos = (st.ring_pos + 1) % MS_SUBWINDOWS;
-                    st.frames_in_sub = 0;
-                }
-                // Frequency smoothing (3-tap) to reduce musical noise.
-                for k in 0..bins {
-                    let a = st.gains[k.saturating_sub(1)];
-                    let b = st.gains[k];
-                    let c = st.gains[(k + 1).min(bins - 1)];
-                    sg[k] = 0.25 * a + 0.5 * b + 0.25 * c;
-                }
-                for k in 0..bins {
-                    spec.re[k] *= sg[k];
-                    spec.im[k] *= sg[k];
-                }
-                spec.synthesise_add(out, scale);
-            };
-            for v in channels[ch][..len].iter_mut() {
-                *v = self.stft[ch].tick(*v, hop, &mut frame);
+        // which of this block's frames are mostly digital silence, the window `stream` will see
+        for (st, ch) in self.noise.iter_mut().zip(channels.iter()) {
+            st.silent.clear();
+            for &x in ch.iter().take(len) {
+                st.note(x, hop);
             }
         }
+        let (states, sg) = (&mut self.noise, &mut self.smoothed_gains);
+        stream(&mut self.stft, &mut self.spec, channels, len, Plan { hop, scale, pairing: Pairing::SynthesisOnly }, &mut |ch, _, re, im| {
+            let Some(st) = states.get_mut(ch) else { return };
+            let bins = n / 2 + 1;
+            // Digital silence (before a clip starts, or the analysis window still filling) is not
+            // the noise floor: learning it would hold the estimate at zero, and nothing be
+            // reduced, until it left the minimum window.
+            let silent = st.silent.pop_front().unwrap_or(false);
+            let mut accepted = !silent;
+            for k in 0..bins {
+                if silent {
+                    break;
+                }
+                let p = re[k] * re[k] + im[k] * im[k];
+                let psd = if st.started { PSD_SMOOTH * st.psd[k] + (1.0 - PSD_SMOOTH) * p } else { p };
+                // A frame with a NaN or inf input sample would leave the recursion non-finite
+                // for good; skip it instead, also for the minimum statistics (a rejected bin
+                // would otherwise record its stale zero as the noise floor).
+                if psd.is_finite() {
+                    st.psd[k] = psd;
+                    st.cur_min[k] = st.cur_min[k].min(psd);
+                } else {
+                    accepted = false;
+                }
+            }
+            // the recursion starts with the first frame that was accepted
+            st.started |= accepted;
+            if !silent {
+                st.frames_in_sub += 1;
+                st.seen = st.seen.saturating_add(1);
+            }
+            // until a little real sound has been heard there is no floor yet: let it through
+            let learning = st.seen < warm;
+            let rotate = !silent && st.frames_in_sub == sub_frames;
+            for k in 0..bins {
+                let mut m = st.cur_min[k];
+                for u in 0..MS_SUBWINDOWS {
+                    m = m.min(st.ring[u * bins + k]);
+                }
+                let noise = m * MS_BIAS;
+                let target = if learning || st.psd[k] > noise * thr { 1.0 } else { floor };
+                let g = &mut st.gains[k];
+                let c = if target > *g { 0.7 } else { release };
+                *g += (target - *g) * c;
+                if rotate {
+                    st.ring[st.ring_pos * bins + k] = st.cur_min[k];
+                    st.cur_min[k] = f32::INFINITY;
+                }
+            }
+            if rotate {
+                st.ring_pos = (st.ring_pos + 1) % MS_SUBWINDOWS;
+                st.frames_in_sub = 0;
+            }
+            // Frequency smoothing (3-tap) to reduce musical noise.
+            for k in 0..bins {
+                let a = st.gains[k.saturating_sub(1)];
+                let b = st.gains[k];
+                let c = st.gains[(k + 1).min(bins - 1)];
+                sg[k] = 0.25 * a + 0.5 * b + 0.25 * c;
+            }
+            for k in 0..bins {
+                re[k] *= sg[k];
+                im[k] *= sg[k];
+            }
+        });
     }
 }
 
@@ -374,5 +420,23 @@ mod tests {
         assert!(red < -10.0, "noise reduction only {red} dB");
         let kept = db(tone_amplitude(&y[onn.clone()], 1000.0, SR as f64) / 0.3);
         assert!(kept.abs() < 1.0, "tone changed by {kept} dB");
+    }
+
+    #[test]
+    fn denoise_recovers_from_a_non_finite_first_frame() {
+        let mut d = DeNoise::new(SR, 1);
+        d.set_param("reduction", 20.0);
+        let n = SR as usize * 4;
+        let mut rng = Rng::new(21);
+        let mut y: Vec<f32> = (0..n).map(|_| rng.uniform() * 0.02).collect();
+        let x = y.clone();
+        y[10] = f32::NAN;
+        d.process(&mut [&mut y]);
+        // the stale zero of the rejected first frame must not become the noise floor: the steady
+        // noise is still reduced once the estimate has settled
+        let tail = n - SR as usize / 2..n;
+        assert!(y[tail.clone()].iter().all(|v| v.is_finite()));
+        let red = db(rms(&y[tail.clone()]) / rms(&x[tail]));
+        assert!(red < -10.0, "noise reduction only {red} dB");
     }
 }

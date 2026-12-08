@@ -201,7 +201,7 @@ pub(crate) fn main_words(q: &Sequence, p: &filmcraft_project::Project) -> Vec<Se
     let links = main_links(q);
     let main: std::collections::HashSet<ClipId> =
         q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|i| is_main_sound(q, &links, i)).map(|i| i.id).collect();
-    tx::sequence_words(q, &p.transcripts).into_iter().filter(|w| main.contains(&w.clip)).collect()
+    tx::sequence_words(q, &p.transcripts, |i| p.resolve_media(i).map(|(m, _, _)| m)).into_iter().filter(|w| main.contains(&w.clip)).collect()
 }
 
 /// Transcribes media on any thread (see [`Studio::transcribe_job`]).
