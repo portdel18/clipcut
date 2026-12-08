@@ -43,6 +43,7 @@ mod shuttle;
 mod timeline;
 mod timing;
 mod titles;
+mod tracks;
 mod transitions;
 mod trimming;
 mod voice;
@@ -81,6 +82,7 @@ pub use shuttle::Stretcher;
 pub use timeline::{ClipView, Keep, LaneView, MediaView, ProjectView, TimelineView, heavy};
 pub use timing::FREEZE_SECONDS;
 pub use titles::{MY_TITLES, TitleView};
+pub use tracks::SoundTrack;
 pub use transitions::{DEFAULT_SECONDS as TRANSITION_SECONDS, TRANSITIONS, TransitionPresetView, TransitionView, transition_presets, transition_previews};
 pub use voice::{Voice, VoiceView};
 
@@ -313,7 +315,7 @@ impl Studio {
             return Err(Error::Engine(if why.is_empty() { format!("{path} could not be opened") } else { why }));
         };
         let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Sequence".into());
-        self.session.execute("file.newSequence", json!({"fromItem": item, "name": name})).map_err(engine)?;
+        self.first_track_plays(|s| s.session.execute("file.newSequence", json!({"fromItem": item, "name": name})).map(|_| ()).map_err(engine))?;
         self.info()
     }
 

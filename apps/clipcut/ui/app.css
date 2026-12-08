@@ -534,3 +534,7 @@ input.rename { height: 26px; min-width: 160px; padding: 0 8px; border-radius: 5p
 .home-card .meta input.rename { width: 100%; }
 .home-card .more { position: absolute; right: 6px; top: 6px; width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line); background: rgba(20, 19, 22, .8); color: var(--text); cursor: pointer; opacity: 0; font-size: 16px; line-height: 1; }
 .home-card:hover .more, .home-card:focus-within .more { opacity: 1; }
+
+/* a clip turned off (a file's further sound tracks start that way) */
+.clip.off { opacity: .45; }
+.sound-tracks .tracks-list { display: grid; gap: 4px; }

@@ -113,6 +113,7 @@ impl Studio {
                 p["track"] = json!(lane_name(Lane::Video, v));
                 if audio {
                     let a = s.free_lane(Lane::Audio, t, t + span, &[])?;
+                    s.room_for_tracks(item, a, t, t + span)?;
                     p["audioTrack"] = json!(lane_name(Lane::Audio, a));
                 } else {
                     p["audio"] = json!(false);
@@ -122,9 +123,10 @@ impl Studio {
                 }
             } else {
                 let a = s.free_lane(Lane::Audio, t, t + span, &[])?;
+                s.room_for_tracks(item, a, t, t + span)?;
                 p["track"] = json!(lane_name(Lane::Audio, a));
             }
-            let r = s.session.execute("timeline.place", p).map_err(engine)?;
+            let r = s.first_track_plays(|s| s.session.execute("timeline.place", p).map_err(engine))?;
             Ok(r.get("clips").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default())
         })
     }

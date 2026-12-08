@@ -482,15 +482,16 @@ impl Studio {
         builtin.iter().map(|s| s.to_string()).chain(v).collect()
     }
 
-    /// A reader of media `item`'s sound, for drawing its waveform on another thread.
-    pub fn peaks(&self, item: u64) -> Result<Peaks> {
+    /// A reader of media `item`'s sound (its sound track `track`, 0 for the first), for drawing
+    /// its waveform on another thread.
+    pub fn peaks(&self, item: u64, track: usize) -> Result<Peaks> {
         let id = filmcraft_project::ItemId(item);
         let it = self.session.project.item(id).ok_or_else(|| Error::Invalid(format!("there is no media {item}")))?;
         if !it.has_audio() {
             return Err(Error::Invalid(format!("{} has no sound", it.name)));
         }
         let src = self.session.source(id).ok_or_else(|| Error::Engine(format!("{} couldn't be opened", it.name)))?;
-        Ok(Peaks { src, duration: it.duration() })
+        Ok(Peaks { src, duration: it.duration(), track })
     }
 }
 
@@ -513,6 +514,7 @@ fn label_for(key: &str) -> &'static str {
 pub struct Peaks {
     src: filmcraft_media::SharedSource,
     duration: Tick,
+    track: usize,
 }
 
 /// Waveform resolution: peaks per second.
@@ -529,7 +531,7 @@ impl Peaks {
         let block = per * 200;
         let mut at: i64 = 0;
         while out.len() < n {
-            let Ok(buf) = self.src.audio(at, block, RATE) else { break };
+            let Ok(buf) = self.src.audio_stream(self.track, at, block, RATE) else { break };
             let len = buf.channels.first().map_or(0, Vec::len);
             if len == 0 {
                 break;
