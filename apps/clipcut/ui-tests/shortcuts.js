@@ -1,8 +1,14 @@
-// The keyboard shortcuts' logic in ui/app.js, run with stand-ins for the page:
-// `node apps/clipcut/ui-tests/shortcuts.js apps/clipcut/ui/app.js` (Windows CI runs it).
+// The keyboard shortcuts' logic in the interface (ui/js), run with stand-ins for the page:
+// `node apps/clipcut/ui-tests/shortcuts.js apps/clipcut/ui` (Windows CI runs it).
 // Every default key must reach its action, and changing keys must never lose one.
 const fs = require('fs');
-const src = fs.readFileSync(process.argv[2], 'utf8');
+const path = require('path');
+// the interface's scripts in the order index.html loads them, as one text
+const ui = process.argv[2] || path.join(__dirname, '..', 'ui');
+const html = fs.readFileSync(path.join(ui, 'index.html'), 'utf8');
+const scripts = [...html.matchAll(/<script src="(js\/[^"]+)"/g)].map(m => m[1]);
+if (!scripts.length) throw new Error(`no ui/js scripts in ${ui}/index.html`);
+const src = scripts.map(f => fs.readFileSync(path.join(ui, f), 'utf8')).join('\n');
 const a = src.indexOf('const nudge = n =>');
 // the shortcut handler: the first keydown listener after the shortcuts' code (menus have their own before it)
 const b = src.indexOf("document.addEventListener('keydown'", a);

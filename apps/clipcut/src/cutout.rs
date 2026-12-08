@@ -1,5 +1,5 @@
 //! The background-removal models Graphics' Thumbnails uses (Clip Studio's `js/cutout.js` asks for one
-//! through `HOST.model`, ClipCut's `ui/app.js`): Standard is ISNet general-use (DIS, Apache-2.0),
+//! through `HOST.model`, ClipCut's `ui/js/graphics.js`): Standard is ISNet general-use (DIS, Apache-2.0),
 //! Best and Best for people BiRefNet general and portrait (MIT). Each is downloaded once from
 //! rembg's release into the models folder and checked by size and SHA-256 every time it is read.
 //! The page's own download would need the release to allow it (CORS); here it doesn't matter.

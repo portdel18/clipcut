@@ -1,6 +1,6 @@
 //! Find and replace in the transcript (Ctrl+F in the Captions tab). The search runs over the main
 //! track's words joined by spaces, so a phrase matches across words and part of a word matches
-//! too, as in a text editor; the interface finds with the same rules (`findMatches` in `app.js`).
+//! too, as in a text editor; the interface finds with the same rules (`findMatches` in `ui/js/captions.js`).
 //! Replacing changes the words of the media's transcript, keeping their times, and the captions
 //! over them, in one undo step: nothing is cut from the video.
 

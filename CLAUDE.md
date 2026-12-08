@@ -14,13 +14,20 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
 - `apps/clipcut` (layer 6): the Tauri app. `src/main.rs` holds the commands the interface invokes,
   `src/playback.rs` the audio output (the sound card is the playback clock), `ui/` the interface in
   plain HTML/CSS/JS with **no build step** (`window.__TAURI__` globals). Engine work stays in Rust; the
-  interface only asks for it. `--self-test <in> <out> <report.json>` runs open/preview/sound/export
-  without a window (CI runs it on Windows).
+  interface only asks for it. The interface's script is split by area into `ui/js/*.js` (`core.js`
+  first: state, helpers, `apply`; then player, projects, library, markers, captions, graphics,
+  transitions, effects, mixer, keyframes, timeline, properties, editing, playback, export, wiring,
+  shortcuts, start), plain scripts that `index.html` loads in order and that share one set of names.
+  Code that runs while a file loads, or the answer to an `invoke` it starts there, may use only names
+  from that file and earlier ones (a later file may not have loaded yet); start-up questions go in
+  `start.js`, next to `restore`. A new area is a new file in its place in that list.
+  `--self-test <in> <out> <report.json>` runs open/preview/sound/export without a window (CI runs it
+  on Windows).
 - Clip Studio (https://github.com/portdel18/clip-stu) is the Graphics tab: a copy in
   `apps/clipcut/ui/graphics/`, never edited here. Change Clip Studio in its own repo, then run
   `python3 packaging/clipcut/sync-graphics.py ../clip-stu` (after `npm ci` there): it copies the page
   and bundles its pinned libraries locally, because the CSP allows scripts only from the app. The
-  page talks to ClipCut through `window.__clipcutHost` (`ui/app.js`) and `CS.hosted` (its
+  page talks to ClipCut through `window.__clipcutHost` (`ui/js/graphics.js`) and `CS.hosted` (its
   `js/core.js`, "Inside ClipCut"); frames go to `src/graphics.rs` as raw request bodies, and
   `clipcut-core/src/graphics.rs` imports them as an image sequence.
 - `.github/workflows/clipcut-windows.yml`: tests, the NSIS installer, the self-test, the artifact.
@@ -47,7 +54,7 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   hard to drive). WebKit (Linux, and Safari-like engines) needs `-webkit-user-select`, or drags paint
   the selection highlight over canvases.
 - The timeline UI redraws from the `TimelineView` every edit returns; edits run one at a time
-  (`serial` in `app.js`). Each `Studio` edit is one undo step (`group` in `clipcut-core`'s
+  (`serial` in `js/core.js`). Each `Studio` edit is one undo step (`group` in `clipcut-core`'s
   `timeline.rs`): keep it that way for new edits.
 - The timeline takes 44% of the window by default (`--tl-h` on `.app`); the divider above it
   (`#tl-split`) resizes it and remembers the share (`clipcut.tlHeight`). `layoutRows` centres the
@@ -64,7 +71,7 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   afterwards `place_lanes` moves it to where that footage plays now (its own lane if free, else the
   next free one), or clears it when the footage is gone, unless it runs on past that clip (a music
   bed stays). A lane clip the edit itself moved is left alone; Slip runs `without_linkage`. Linked
-  clips show a link mark (`isLinked` in `app.js`).
+  clips show a link mark (`isLinked` in `js/editing.js`).
 - Selection: Ctrl/Shift-click adds a clip; a drag on empty timeline draws a box (`boxSelect`), a
   click there moves the playhead. Dragging one of several selected lane clips moves them all
   (`groupDrag` → `Studio::move_clips`, one undo step); several selected main clips move as one
@@ -280,7 +287,7 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
 - Crop, flip and blur (`framing.rs`, `framingControls`, `set_framing`): the engine's Crop,
   Horizontal/Vertical Flip and Gaussian Blur on a picture clip, each on the clip only while it does
   something (`keep_effect`); opposite crop sides leave at least 5 % between them.
-- Projects home screen (`projects.rs`, `showHome` in `app.js`): shown at start over the restored
+- Projects home screen (`projects.rs`, `showHome` in `js/projects.js`): shown at start over the restored
   last project (not when started with files: `AddResult.from_files`) and from Projects. It lists
   `Documents\ClipCut/*/*.fcproj` plus `recent-projects.json` (projects opened from elsewhere).
   Pictures and lengths live in the app data folder (`Project pictures`, a hash of the path), made by
@@ -288,7 +295,7 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   `project_picture`. Rename changes only the `.fcproj` file's name (its folder holds Graphics,
   Voiceovers, Cut-outs and Proxies the project points at by path); delete uses the `trash` crate and
   takes the folder only when it holds nothing but those.
-- Right-click menus (`showMenu` / `clipMenu` in `app.js`): ClipCut's own, on clips, the empty timeline
+- Right-click menus (`showMenu` / `clipMenu` in `js/wiring.js`): ClipCut's own, on clips, the empty timeline
   and Media cards. `noWebMenu` turns the web view's menu (Back, Reload, Inspect: Reload throws the
   interface away) off in ClipCut and in Graphics' frame; text boxes keep the system's menu.
 - Remove a colour's Pick takes the colour from the player, or from a clip's pictures on the
@@ -345,17 +352,18 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   clips go into the main track after the clip under the playhead). Copies play the same media, so
   graphics are never rendered again; a graphic's picture and its sound are linked
   (`link_together`), and Update Graphic replaces only the clip and its linked sound.
-- ↑/↓ go to the previous/next event (`events()` in `app.js`: main-track cuts, the end, every
+- ↑/↓ go to the previous/next event (`events()` in `js/playback.js`: main-track cuts, the end, every
   clip's start and end, keyframes, transition edges).
-- Keys: every shortcut is an entry of `ACTIONS` in `app.js` (id, default `keys`, `fn`); the keydown
+- Keys: every shortcut is an entry of `ACTIONS` in `js/shortcuts.js` (id, default `keys`, `fn`); the keydown
   handler looks presses up by `comboOf(e)` ("Ctrl+Shift+Z": letters by layout, other keys by
   `e.code`). A new shortcut is a new entry, never a key test in the handler. The user's changes are
   `shortcuts.json` in the config folder (`load_shortcuts` / `save_shortcuts`); tooltips that name a
   key use `data-tip` + `data-keys` (or `keyText(id)`), so they follow them. A key taken off an
   action it was moved to goes back to its own (`takeKeyOff` / `sendKeysHome`); saved files carry
-  `_version` 2. `ui-tests/shortcuts.js` runs this logic under Node (Windows CI): keep it passing.
+  `_version` 2. `ui-tests/shortcuts.js` runs this logic under Node (Windows CI): keep it passing
+  (`node apps/clipcut/ui-tests/shortcuts.js apps/clipcut/ui`).
 - Find and replace (`replace.rs`): the search runs over the main words joined by spaces;
-  `findMatches` in `app.js` must keep the same rules as `find_in`, since Replace sends the match's
+  `findMatches` in `js/captions.js` must keep the same rules as `find_in`, since Replace sends the match's
   number. It rewrites the media transcripts (`transcript.set`) and the captions in one step.
 - Extract Audio (`Studio::extract_audio`, `lanes.rs`) moves a main clip's sound to a sound lane and
   keeps it linked: sound linked to a main picture is the main track's wherever it sits
