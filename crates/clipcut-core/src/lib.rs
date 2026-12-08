@@ -73,7 +73,9 @@ pub use keyframes::{ANIMATABLE, KeyTrack};
 pub use markers::{Chapters, MARKER_COLOUR, MarkerView};
 pub use mixer::{Level, Meters, MixView};
 pub use narration::{NarrationVoice, download_voices, natural_voices_size, next_voiceover_path, speak, voiceover_voices};
-pub use preview::{FrameFeed, MediaProbe, QUALITIES, preview_scale};
+pub use preview::{
+    FrameFeed, GpuRendererFactory, MediaProbe, QUALITIES, drawn_counts, gpu_drawing, gpu_usable, preview_scale, set_gpu_drawing, set_gpu_renderer,
+};
 pub use props::{ClipProps, PEAKS_PER_SECOND, Peaks, TextProps};
 pub use replace::Replaced;
 pub use scenes::SceneScan;

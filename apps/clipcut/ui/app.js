@@ -228,7 +228,7 @@ async function show(req) {
     const maxWidth = previewWidth();
     const buf = req.item != null
       ? await invoke('thumb', { item: req.item, seconds: Math.max(0, req.t), maxWidth })
-      : await invoke('frame', { seconds: req.t, maxWidth, quality: req.shuttle && quality() === 'auto' ? 'half' : quality() });
+      : await invoke('frame', { seconds: req.t, maxWidth, quality: req.shuttle && quality() === 'auto' ? 'half' : quality(), scrub: !!req.scrub });
     const img = toImage(buf);
     if (c.width !== img.width || c.height !== img.height) { c.width = img.width; c.height = img.height; }
     c.getContext('2d').putImageData(img, 0, 0);
@@ -241,7 +241,9 @@ async function show(req) {
   }
   drawOverlay();
 }
-const showFrame = t => show({ t });
+/** While the playhead is dragged (`S.scrubbing`) a quick picture near `t` stands in; the drag's
+    end shows the exact one. */
+const showFrame = t => show({ t, scrub: !!(S.scrubbing && S.dragging) });
 
 /* The selected picture's frame in the player, which a drag moves and the wheel scales */
 const visual = c => c && c.props && c.props.x != null;
@@ -707,6 +709,21 @@ function renderMedia() {
    used as soon as it is made, unless "Make them by themselves" is off (clipcut.autoProxies). */
 const PX = { busy: false, job: null, item: null, auto: true, tried: new Set(), hevc: undefined, held: false, checking: false };
 try { PX.auto = localStorage.getItem('clipcut.autoProxies') !== 'off'; } catch (_) { /* default */ }
+/* The player draws on the graphics card when it can (as exports do), unless turned off
+   (clipcut.gpuDrawing). `gpu_drawing` answers null when no graphics card can. */
+let gpuDraw = null;
+async function setGpuDrawing(on) {
+  try { gpuDraw = await invoke('gpu_drawing', { on }); } catch (_) { gpuDraw = null; }
+  if (on !== undefined) try { localStorage.setItem('clipcut.gpuDrawing', on ? 'on' : 'off'); } catch (_) { /* remembered for this session */ }
+  $('#gpu-draw-row').hidden = gpuDraw === null;
+  $('#gpu-draw').checked = !!gpuDraw;
+  if (on !== undefined && !S.playing && has()) showFrame(S.t);
+}
+{
+  let off = false;
+  try { off = localStorage.getItem('clipcut.gpuDrawing') === 'off'; } catch (_) { /* default: on */ }
+  setGpuDrawing(off ? false : undefined);
+}
 const mediaName = item => (S.tl.media.find(m => m.item === item) || {}).name || 'the video';
 function renderProxies() {
   const videos = S.tl.media.filter(m => m.kind === 'video');
@@ -4372,8 +4389,12 @@ function scrubFrom(e, deselect) {
   if (!has() || e.button !== 0) return;
   if (deselect && (S.sel.size || S.cut != null)) select([]);
   const at = ev => seek(snapTo(timeAt(ev.clientX), ev, cuts()));
+  S.scrubbing = true;
   at(e);
-  follow(e, at, () => {});
+  follow(e, at, () => {
+    S.scrubbing = false;
+    if (!S.playing) showFrame(S.t);
+  });
 }
 
 /* Clips: click selects (Ctrl or Shift adds), a drag moves (main clips reorder), the edges trim */
@@ -5100,6 +5121,7 @@ click('#check-close', () => $('#check-dlg').close());
 $('#proxy-auto').addEventListener('change', e => setAutoProxies(e.target.checked));
 $('#cap-save').addEventListener('click', saveCapStyle);
 $('#cap-save-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveCapStyle(); } });
+$('#gpu-draw').addEventListener('change', e => setGpuDrawing(e.target.checked));
 $('#proxy-use').addEventListener('change', e => edit('set_proxies', { on: e.target.checked }));
 // the player's quality is the viewer's own choice
 try { const q = localStorage.getItem('clipcut.quality'); if (q && [...$('#quality').options].some(o => o.value === q)) $('#quality').value = q; } catch (_) {}

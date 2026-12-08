@@ -29,6 +29,7 @@ thread_local! {
     static CATCH_UP: Cell<Option<Tick>> = const { Cell::new(None) };
     static DRAFT: Cell<bool> = const { Cell::new(false) };
     static BACKGROUND: Cell<bool> = const { Cell::new(false) };
+    static SCRUB: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run `f` as background work when `on` (restoring the previous hint after): a thumbnail, not a
@@ -67,6 +68,22 @@ pub fn draft() -> bool {
     DRAFT.with(Cell::get)
 }
 
+/// Run `f` with the scrubbing hint `on` (restoring the previous one after): the playhead is being
+/// dragged, so a picture near the requested time that is quick to get stands in for the exact
+/// one, which a request without the hint fetches when the drag stops.
+pub fn with_scrub<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let prev = SCRUB.with(|c| c.replace(on));
+    let r = f();
+    SCRUB.with(|c| c.set(prev));
+    r
+}
+
+/// Whether the work running on this thread is scrubbing (off unless inside
+/// [`with_scrub`]`(true, …)`).
+pub fn scrub() -> bool {
+    SCRUB.with(Cell::get)
+}
+
 /// Run `f` with the catch-up hint `margin` (restoring the previous one after): frames shown more
 /// than `margin` before the requested time are late (`Some(Tick::ZERO)`: everything before it).
 /// The margin is measured in media time at normal speed; a wrong guess (a sped-up or reversed
@@ -84,19 +101,20 @@ pub fn catch_up() -> Option<Tick> {
 }
 
 /// The hints of the work running on this thread ([`with_cancel`], [`with_catch_up`],
-/// [`with_draft`], [`with_background`]), to carry them to another thread doing part of that work.
+/// [`with_draft`], [`with_background`], [`with_scrub`]), to carry them to another thread doing part of that work.
 #[derive(Clone, Default)]
 pub struct Context {
     cancel: shared::Context,
     catch_up: Option<Tick>,
     draft: bool,
     background: bool,
+    scrub: bool,
 }
 
 impl Context {
     /// This thread's hints.
     pub fn current() -> Self {
-        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), background: background() }
+        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), background: background(), scrub: scrub() }
     }
 
     /// Run `f` with these hints, restoring this thread's however `f` ends (a pool thread must
@@ -106,18 +124,21 @@ impl Context {
             catch_up: Option<Tick>,
             draft: bool,
             background: bool,
+            scrub: bool,
         }
         impl Drop for Restore {
             fn drop(&mut self) {
                 CATCH_UP.with(|c| c.set(self.catch_up));
                 DRAFT.with(|c| c.set(self.draft));
                 BACKGROUND.with(|c| c.set(self.background));
+                SCRUB.with(|c| c.set(self.scrub));
             }
         }
         let _restore = Restore {
             catch_up: CATCH_UP.with(|c| c.replace(self.catch_up)),
             draft: DRAFT.with(|c| c.replace(self.draft)),
             background: BACKGROUND.with(|c| c.replace(self.background)),
+            scrub: SCRUB.with(|c| c.replace(self.scrub)),
         };
         self.cancel.run(f)
     }
@@ -132,15 +153,15 @@ mod tests {
     #[test]
     fn context_carries_the_hints_to_another_thread_and_restores_its_own() {
         let flag = Arc::new(AtomicBool::new(true));
-        let ctx = with_cancel(&flag, || with_draft(true, || with_background(true, || with_catch_up(Some(Tick(5)), Context::current))));
+        let ctx = with_cancel(&flag, || with_draft(true, || with_background(true, || with_scrub(true, || with_catch_up(Some(Tick(5)), Context::current)))));
         std::thread::scope(|s| {
             s.spawn(|| {
-                let seen = with_draft(false, || ctx.clone().run(|| (cancelled(), draft(), background(), catch_up())));
-                assert_eq!(seen, (true, true, true, Some(Tick(5))));
+                let seen = with_draft(false, || ctx.clone().run(|| (cancelled(), draft(), background(), scrub(), catch_up())));
+                assert_eq!(seen, (true, true, true, true, Some(Tick(5))));
                 // a panic inside leaves this thread's own hints in place
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.clone().run(|| panic!("job"))));
                 assert!(r.is_err());
-                assert_eq!((cancelled(), draft(), background(), catch_up()), (false, false, false, None));
+                assert_eq!((cancelled(), draft(), background(), scrub(), catch_up()), (false, false, false, false, None));
             });
         });
     }

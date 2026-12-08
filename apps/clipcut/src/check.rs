@@ -153,6 +153,10 @@ struct Played {
     shown: f64,
     /// Drawing one picture the decoder already has (the colour conversion and the rest), ms.
     draw_ms: f64,
+    /// The same on the processor, when the player draws on the graphics card.
+    draw_cpu_ms: Option<f64>,
+    /// Pictures the 3 workers drew on the graphics card and on the processor.
+    by: (u64, u64),
     /// What the decoders did meanwhile.
     gop: filmcraft_codecs::GopStats,
     hw: filmcraft_codecs::hw::HwStats,
@@ -174,6 +178,7 @@ fn player(feed: &FrameFeed, span: (f64, f64)) -> Played {
     let start_ms = t.elapsed().as_secs_f64() * 1000.0;
     let first = first + step;
     let (gop0, hw0) = (filmcraft_codecs::gop_stats(), filmcraft_codecs::hw::hw_stats());
+    let by0 = clipcut_core::drawn_counts();
     let next = std::sync::atomic::AtomicI64::new(first);
     let drawn = std::sync::atomic::AtomicU32::new(0);
     let t = Instant::now();
@@ -194,6 +199,8 @@ fn player(feed: &FrameFeed, span: (f64, f64)) -> Played {
     });
     let pps = f64::from(drawn.into_inner()) / t.elapsed().as_secs_f64().max(1e-6);
     let (gop1, hw1) = (filmcraft_codecs::gop_stats(), filmcraft_codecs::hw::hw_stats());
+    let by1 = clipcut_core::drawn_counts();
+    let by = (by1.0.saturating_sub(by0.0), by1.1.saturating_sub(by0.1));
     // one worker, in order, from where the workers left off (back to the start when that is the end)
     let from = if last + 30 * step <= feed.frame_at(end) { last } else { first };
     let t = Instant::now();
@@ -215,6 +222,16 @@ fn player(feed: &FrameFeed, span: (f64, f64)) -> Played {
         let _ = feed.render(again, true);
     }
     let draw_ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(tries);
+    // and on the processor, when the graphics card drew it
+    let draw_cpu_ms = (by.0 > 0 && clipcut_core::gpu_drawing()).then(|| {
+        clipcut_core::set_gpu_drawing(false);
+        let t = Instant::now();
+        for _ in 0..tries {
+            let _ = feed.render(again, true);
+        }
+        clipcut_core::set_gpu_drawing(true);
+        t.elapsed().as_secs_f64() * 1000.0 / f64::from(tries)
+    });
     let gop = filmcraft_codecs::GopStats {
         hits: gop1.hits.saturating_sub(gop0.hits),
         misses: gop1.misses.saturating_sub(gop0.misses),
@@ -232,7 +249,7 @@ fn player(feed: &FrameFeed, span: (f64, f64)) -> Played {
         declined: hw1.declined.saturating_sub(hw0.declined),
         fallbacks: hw1.fallbacks.saturating_sub(hw0.fallbacks),
     };
-    Played { start_ms, pps, in_order, shown: feed.fps() / step as f64, draw_ms, gop, hw }
+    Played { start_ms, pps, in_order, shown: feed.fps() / step as f64, draw_ms, draw_cpu_ms, by, gop, hw }
 }
 
 /// The player's numbers in the report: what drew, what decoded, how.
@@ -240,12 +257,15 @@ fn played_words(p: &Played) -> String {
     let g = &p.gop;
     let per = if g.decoded > 0 { g.decode_ns as f64 / 1e6 / g.decoded as f64 } else { 0.0 };
     format!(
-        "starting {:.0} ms, then {:.1} pictures a second drawn, {:.0} shown; one worker in order {:.1}; drawing alone {:.0} ms a picture\n  while playing: {} pictures decoded ({:.1} ms each, {} by the graphics card), {} seeks, {} of {} requests from the cache, {} draft, {} evicted, {} new hardware decoders, {} turned down, {} fell back to the processor",
+        "starting {:.0} ms, then {:.1} pictures a second drawn, {:.0} shown ({} on the graphics card, {} on the processor); one worker in order {:.1}; drawing alone {:.0} ms a picture{}\n  while playing: {} pictures decoded ({:.1} ms each, {} by the graphics card), {} seeks, {} of {} requests from the cache, {} draft, {} evicted, {} new hardware decoders, {} turned down, {} fell back to the processor",
         p.start_ms,
         p.pps,
         p.shown,
+        p.by.0,
+        p.by.1,
         p.in_order,
         p.draw_ms,
+        p.draw_cpu_ms.map(|ms| format!(" ({ms:.0} ms on the processor)")).unwrap_or_default(),
         g.decoded,
         per,
         p.hw.frames,
