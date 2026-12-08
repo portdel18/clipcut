@@ -114,7 +114,7 @@ fn play(from: f64, max_width: Option<u32>, quality: Option<String>, speed: Optio
     // decoding is one frame at a time, so a few workers are enough: while one decodes, the others
     // finish the frames before (2 or 3, leaving a core for the sound and the window)
     let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(2);
-    let ahead = frames.map(|f| ahead::Ahead::start(f, from, cores.saturating_sub(1).clamp(2, 3), step, max_width, &quality));
+    let ahead = frames.map(|f| ahead::Ahead::start(f, from, cores.saturating_sub(1).clamp(2, 3), step, speed >= ahead::QUICK_FROM, max_width, &quality));
     lock(&app.player).play(feed, from, end, speed, ahead);
     Ok(())
 }

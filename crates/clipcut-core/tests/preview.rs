@@ -177,8 +177,8 @@ fn hevc_video_is_named_hevc() {
 }
 
 /// Dragging the playhead far into a long GOP (a phone video's keyframes can be seconds apart)
-/// shows a quick picture at once (the keyframe's) instead of decoding the whole run-up; the
-/// exact frame comes when the drag stops.
+/// shows a quick picture at once (one short step past the keyframe) instead of decoding the whole
+/// run-up; the exact frame comes when the drag stops.
 #[test]
 fn scrubbing_shows_a_quick_picture_then_the_exact_one() {
     let Some(ff) = ffmpeg_or_skip("clipcut-core scrub") else { return };
@@ -201,7 +201,7 @@ fn scrubbing_shows_a_quick_picture_then_the_exact_one() {
     let t = Instant::now();
     let exact = s.preview_frame(8.0, 640, "auto").unwrap();
     eprintln!("scrub picture {quick_ms} ms, exact frame {} ms", t.elapsed().as_millis());
-    assert!(quick.rgba == key.rgba, "the keyframe's picture stands in");
+    assert!(quick.rgba != exact.rgba, "a picture on the way stands in");
     assert!(exact.rgba != key.rgba, "the exact frame follows");
     // dragging on from there decodes on: exact pictures again
     let on = filmcraft_media::cancel::with_scrub(true, || s.preview_frame(8.1, 640, "auto")).unwrap();

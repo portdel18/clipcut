@@ -238,6 +238,24 @@ struct State {
     /// Pictures before this presentation time were left out of a run-up ([`run_up_from`]): a
     /// request for one of them starts again rather than wait for a picture that won't come.
     left_before: i64,
+    /// How long a sample takes this decoder (a running average; zero until measured): a scrub
+    /// step takes as many as fit in [`SCRUB_TIME`].
+    per_sample: Duration,
+}
+
+impl State {
+    fn note_decode(&mut self, took: Duration) {
+        self.per_sample = if self.per_sample.is_zero() { took } else { (self.per_sample * 7 + took) / 8 };
+    }
+
+    /// Samples one scrub step decodes: as many as fit in [`SCRUB_TIME`] at this decoder's pace
+    /// (a few until it is known), at most [`SCRUB_STEPS`].
+    fn scrub_steps(&self) -> usize {
+        if self.per_sample.is_zero() {
+            return 4;
+        }
+        usize::try_from(SCRUB_TIME.as_nanos() / self.per_sample.as_nanos().max(1)).unwrap_or(SCRUB_STEPS).clamp(1, SCRUB_STEPS)
+    }
 }
 
 /// Draft requests [`keep_for`] looks back over.
@@ -296,6 +314,11 @@ fn continues(st: &State, n: usize, key: usize, i: usize, want_pts: i64, draft: b
 /// How many samples ahead of the running decoder a scrub request still decodes on to
 /// ([`GopCache::scrub_frame`]): a slow drag forward shows every picture.
 const SCRUB_REACH: usize = 8;
+/// The most samples one scrub request decodes ([`GopCache::scrub_frame`])...
+const SCRUB_STEPS: usize = 32;
+/// ...and about the time it may take (`State::scrub_steps`): fast-forward and dragging show the
+/// decoder's progress instead of waiting for a frame it can't reach in time.
+const SCRUB_TIME: Duration = Duration::from_millis(40);
 
 /// Samples before a wanted one whose pictures a run-up still reads back: stepping back frame by
 /// frame after a seek finds them cached (a quarter of a second at 60 fps).
@@ -802,6 +825,7 @@ impl GopCache {
                 requests: VecDeque::new(),
                 draft_to: 0,
                 left_before: i64::MIN,
+                per_sample: Duration::ZERO,
                 bytes: 0,
                 last_used: Instant::now(),
                 pin: i64::MIN,
@@ -1087,55 +1111,100 @@ impl GopCache {
         isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
     }
 
-    /// A stand-in while the playhead is dragged ([`filmcraft_media::cancel::scrub`]), the lock
-    /// held: `None` when the running decoder reaches sample `i` within [`SCRUB_REACH`] samples
-    /// (decoding on is as quick); else the cached picture nearest `want_pts` if it is nearer than
-    /// `i`'s sync sample, else that sync sample's picture alone. The exact frame takes the whole
-    /// run-up from the sync sample, up to seconds of decoding for a 4K long-GOP phone video.
+    /// A quick picture for a scrub request ([`filmcraft_media::cancel::scrub`]: the playhead
+    /// dragged, or fast-forward), the lock held. `None` when the running decoder reaches sample `i`
+    /// within [`SCRUB_REACH`] samples (the exact frame is as quick). Else a cached picture nearer
+    /// than `i`'s sync sample when the decoder would have to start again; else one bounded step
+    /// towards `i` (at most [`SCRUB_STEPS`] samples or [`SCRUB_TIME`], from where the decoder is or
+    /// from `i`'s sync sample), and the newest picture at or before `want_pts` stands in. The exact
+    /// frame can take the whole run-up from the sync sample: seconds for a 4K long-GOP phone
+    /// video, and more than fast-forward has before the playhead moves on.
     fn scrub_frame(&self, st: &mut State, s: &dyn VideoSamples, i: usize, want_pts: i64, draft: bool) -> crate::Result<Option<Taken>> {
-        if continues(st, s.count(), decode_start(s, i), i, want_pts, draft) && i <= st.next.saturating_add(SCRUB_REACH) {
+        let n = s.count();
+        let start = decode_start(s, i);
+        let on = continues(st, n, start, i, want_pts, draft);
+        if on && i <= st.next.saturating_add(SCRUB_REACH) {
             return Ok(None);
         }
-        let key = random_access_at_or_before(s, decode_start(s, i), |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
-        let reach = want_pts.abs_diff(s.pts(key));
-        let nearest = st
-            .frames
-            .iter()
-            .filter(|(p, _)| draft || !st.drafts.contains(p))
-            .map(|(p, _)| *p)
-            .filter(|p| p.abs_diff(want_pts) <= reach)
-            .min_by_key(|p| p.abs_diff(want_pts));
-        if let Some(p) = nearest {
-            HITS.fetch_add(1, Ordering::Relaxed);
-            return Ok(st.frames.get(&p).map(|f| Taken { pts: p, frame: f.clone(), raw: st.raw.contains(&p), draft: st.drafts.contains(&p) }));
+        if !on {
+            let key = random_access_at_or_before(s, start, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
+            // dragging back over pictures already decoded: the latest at or before the playhead,
+            // when it is nearer than the sync sample
+            let reach = want_pts.saturating_sub(s.pts(key));
+            let nearest = st.frames.range(..=want_pts).rev().map(|(p, _)| *p).find(|p| draft || !st.drafts.contains(p)).filter(|p| want_pts - p <= reach);
+            if let Some(p) = nearest {
+                HITS.fetch_add(1, Ordering::Relaxed);
+                return Ok(st.frames.get(&p).map(|f| Taken { pts: p, frame: f.clone(), raw: st.raw.contains(&p), draft: st.drafts.contains(&p) }));
+            }
+            SEEKS.fetch_add(1, Ordering::Relaxed);
+            if let Some(d) = st.decoder.as_mut() {
+                d.reset();
+            }
+            st.next = key;
+            st.start = key;
+            st.out_max = i64::MIN;
+            st.draft_to = 0;
+            st.left_before = i64::MIN;
         }
-        // the sync sample alone: a reset, one sample, a flush (the next request starts again)
-        SEEKS.fetch_add(1, Ordering::Relaxed);
+        // one bounded step towards `i`; only its last pictures are handed back
+        let stop = i.min(st.next.saturating_add(st.scrub_steps().saturating_sub(1))).min(n.saturating_sub(1));
+        let from = (st.next..=stop).rev().take(3).map(|k| s.pts(k)).min().filter(|_| stop > st.next + 2).unwrap_or(i64::MIN);
+        st.left_before = st.left_before.max(from);
         let Some(decoder) = st.decoder.as_mut() else {
             return Err(CodecError::Decode("no video decoder".into()));
         };
-        decoder.reset();
         decoder.set_draft(draft);
-        decoder.set_keep(None);
-        let data = s.read(key)?;
-        let mut out = timed(|| decoder.decode(&data, s.pts(key)))?;
-        out.extend(timed(|| decoder.flush()));
-        DECODED.fetch_add(1, Ordering::Relaxed);
-        count_frames(&out);
-        st.next = usize::MAX;
-        st.out_max = i64::MIN;
-        st.draft_to = 0;
-        st.left_before = i64::MIN;
-        let key_pts = s.pts(key);
-        let mut mine: Option<Taken> = None;
-        for d in out {
-            let pts = d.pts;
-            let t = self.store(st, pts, d.frame, d.draft);
-            if mine.as_ref().is_none_or(|m| pts.abs_diff(key_pts) < m.pts.abs_diff(key_pts)) {
-                mine = Some(t);
+        decoder.set_keep((from != i64::MIN).then_some(Keep { from, at: 0, frame: 0, every: 1 }));
+        let began = Instant::now();
+        let mut newest: Option<Taken> = None;
+        let keep = |st: &mut State, newest: &mut Option<Taken>, out: Vec<crate::video::DecodedFrame>| {
+            for d in out {
+                st.out_max = st.out_max.max(d.pts);
+                let pts = d.pts;
+                let t = self.store(st, pts, d.frame, d.draft);
+                if pts <= want_pts && newest.as_ref().is_none_or(|m| pts > m.pts) {
+                    *newest = Some(t);
+                }
+            }
+        };
+        // past `stop` only while the step's pictures are still in the decoder (frame threading, a
+        // hardware queue): draining it would stop it, and the next request would start over
+        let limit = stop.saturating_add(64).min(n.saturating_sub(1));
+        while st.next <= stop || (newest.is_none() && st.next <= limit) {
+            if filmcraft_media::cancel::cancelled() {
+                return Err(CodecError::Cancelled);
+            }
+            let k = st.next;
+            let data = s.read(k)?;
+            let Some(decoder) = st.decoder.as_mut() else {
+                return Err(CodecError::Decode("no video decoder".into()));
+            };
+            let t0 = Instant::now();
+            let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            st.note_decode(t0.elapsed());
+            st.next += 1;
+            if draft {
+                st.draft_to = st.next;
+            }
+            DECODED.fetch_add(1, Ordering::Relaxed);
+            count_frames(&out);
+            keep(st, &mut newest, out);
+            if began.elapsed() >= SCRUB_TIME && newest.is_some() {
+                break;
             }
         }
-        mine.map(Some).ok_or_else(|| CodecError::Decode("frame not produced".into()))
+        if newest.is_none() {
+            // the end of the stream, or a decoder that holds even more: drain it; the next request
+            // starts again
+            let out = st.decoder.as_mut().map(|d| timed(|| d.flush())).unwrap_or_default();
+            count_frames(&out);
+            keep(st, &mut newest, out);
+            st.next = usize::MAX;
+        }
+        match newest {
+            Some(t) => Ok(Some(t)),
+            None => st.at_or_before(want_pts, draft).map(Some).ok_or_else(|| CodecError::Decode("frame not produced".into())),
+        }
     }
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
@@ -1199,7 +1268,9 @@ impl GopCache {
             let Some(decoder) = st.decoder.as_mut() else {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
+            let t0 = Instant::now();
             let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            st.note_decode(t0.elapsed());
             st.next += 1;
             if draft {
                 st.draft_to = st.next;

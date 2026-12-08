@@ -24,6 +24,10 @@ pub fn render_step(speed: f64, fps: f64) -> i64 {
     (speed * per).ceil().clamp(1.0, 32.0) as i64
 }
 
+/// From this speed fast-forward shows quick pictures ([`Ahead::start`]'s `quick`): at 2× every
+/// frame shown still decodes in time.
+pub const QUICK_FROM: f64 = 3.0;
+
 pub struct Ahead {
     feed: FrameFeed,
     frames: Mutex<BTreeMap<i64, Arc<Frame>>>,
@@ -35,14 +39,19 @@ pub struct Ahead {
     head: AtomicI64,
     stop: AtomicBool,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Fast-forward (3× and up): each frame is a quick picture near its time (the engine's
+    /// scrubbing hint), so the picture moves at the decoder's pace instead of freezing while it
+    /// decodes a long GOP the playhead has already left.
+    quick: bool,
     /// The player size and quality the feed was made for.
     pub max_width: u32,
     pub quality: String,
 }
 
 impl Ahead {
-    /// Starts `workers` threads rendering from `seconds`, one frame in every `step`.
-    pub fn start(feed: FrameFeed, seconds: f64, workers: usize, step: i64, max_width: u32, quality: &str) -> Arc<Self> {
+    /// Starts `workers` threads rendering from `seconds`, one frame in every `step` (quick
+    /// pictures when `quick`).
+    pub fn start(feed: FrameFeed, seconds: f64, workers: usize, step: i64, quick: bool, max_width: u32, quality: &str) -> Arc<Self> {
         let first = feed.frame_at(seconds);
         let me = Arc::new(Ahead {
             feed,
@@ -52,6 +61,7 @@ impl Ahead {
             head: AtomicI64::new(first),
             stop: AtomicBool::new(false),
             threads: Mutex::default(),
+            quick,
             max_width,
             quality: quality.to_string(),
         });
@@ -83,7 +93,7 @@ impl Ahead {
             if self.next.compare_exchange(cur, k + self.step, Ordering::AcqRel, Ordering::Acquire).is_err() {
                 continue;
             }
-            let Ok(f) = self.feed.render(k, true) else { continue };
+            let Ok(f) = self.render(k) else { continue };
             let mut m = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
             m.insert(k, Arc::new(f));
             // frames the playhead passed go, but the newest of them stays: it is what shows when
@@ -108,7 +118,11 @@ impl Ahead {
             }
             std::thread::sleep(Duration::from_millis(4));
         }
-        self.feed.render(k, true).ok().map(Arc::new)
+        self.render(k).ok().map(Arc::new)
+    }
+
+    fn render(&self, k: i64) -> clipcut_core::Result<Frame> {
+        filmcraft_media::cancel::with_scrub(self.quick, || self.feed.render(k, true))
     }
 
     pub fn stop(&self) {
@@ -160,7 +174,7 @@ mod tests {
         let mut s = clipcut_core::Studio::new();
         s.add_clip(path).unwrap();
         for workers in [1, 2, 3] {
-            let a = Ahead::start(s.frame_feed(960, "auto").unwrap(), 1.0, workers, 1, 960, "auto");
+            let a = Ahead::start(s.frame_feed(960, "auto").unwrap(), 1.0, workers, 1, false, 960, "auto");
             let t0 = Instant::now();
             let (mut on_time, mut shown) = (0, 0);
             while t0.elapsed().as_secs_f64() < 3.0 {
@@ -186,5 +200,58 @@ mod tests {
             n += 1;
         }
         println!("rendering on demand: {:.1} frames a second", f64::from(n) / 3.0);
+    }
+}
+
+#[cfg(test)]
+mod shuttle_measure {
+    use super::*;
+    use std::time::Instant;
+    #[test]
+    #[ignore = "a measurement: SHUTTLE_CLIP"]
+    fn shuttle_smoothness() {
+        let Ok(path) = std::env::var("SHUTTLE_CLIP") else { return };
+        let mut s = clipcut_core::Studio::new();
+        s.add_clip(&path).unwrap();
+        for speed in [1.0, 2.0, 4.0, 8.0] {
+            let feed = s.frame_feed(960, "half").unwrap();
+            let step = render_step(speed, feed.fps());
+            let from = 0.5;
+            let a = Ahead::start(feed, from, 3, step, speed >= QUICK_FROM, 960, "half");
+            let t0 = Instant::now();
+            let (mut distinct, mut last, mut lag_sum, mut n) = (0, i64::MIN, 0i64, 0);
+            let mut gaps = Vec::new();
+            let mut last_change = Instant::now();
+            while t0.elapsed().as_secs_f64() < 1.2 && from + speed * t0.elapsed().as_secs_f64() < 11.5 {
+                let t = from + speed * t0.elapsed().as_secs_f64();
+                let want = a.feed.frame_at(t);
+                let f = a.frame(t).unwrap();
+                let k = a.frames.lock().unwrap().iter().find(|(_, x)| Arc::ptr_eq(x, &f)).map(|(k, _)| *k).unwrap_or(want);
+                let h = {
+                    use std::hash::{Hash, Hasher};
+                    let mut x = std::collections::hash_map::DefaultHasher::new();
+                    f.rgba.hash(&mut x);
+                    x.finish() as i64
+                };
+                if h != last {
+                    distinct += 1;
+                    last = h;
+                    gaps.push(last_change.elapsed().as_millis());
+                    last_change = Instant::now();
+                }
+                lag_sum += want - k;
+                n += 1;
+                std::thread::sleep(Duration::from_millis(33));
+            }
+            a.stop();
+            let secs = t0.elapsed().as_secs_f64();
+            gaps.sort();
+            println!(
+                "{speed}x step {step}: {:.1} new pictures a second, mean lag {:.1} frames, worst gap {} ms",
+                distinct as f64 / secs,
+                lag_sum as f64 / n as f64,
+                gaps.last().copied().unwrap_or(0)
+            );
+        }
     }
 }
