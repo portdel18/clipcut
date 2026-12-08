@@ -46,6 +46,7 @@ mod titles;
 mod transitions;
 mod trimming;
 mod voice;
+mod wsola;
 
 use std::sync::Arc;
 

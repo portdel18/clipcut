@@ -72,7 +72,8 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   (`severalControls`: volume, fades, opacity for all of them at once).
 - Shuttle (J K L): each press steps through `SHUTTLE` (1, 1.25, 1.5, 1.75, 2, 3… 8) via
   `shuttle(rate)`; forward speeds are the real player at that speed (`play(speed)`: the sound is
-  time-stretched with its pitch kept by `clipcut_core::Stretcher`, the clock runs `speed` seconds a
+  time-stretched with its pitch kept by `clipcut_core::Stretcher`, our own WSOLA in
+  `clipcut-core/src/wsola.rs`, the clock runs `speed` seconds a
   second, `ahead.rs` renders every `ceil(speed)`-th frame); backward runs the playhead on the wall
   clock (`S.rate` < 0) and shows frames silently. Timeline thumbnails are a decode
   of the same video, so none are fetched while playing (`pumpThumbs`): tiles borrow a cached
@@ -142,7 +143,10 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   mapping would take from them (`HIGHLIGHT_DESAT`, also written out in `composite.wgsl`). At half
   (0.4.9) the 0.4.10 colour check still had the player 13 % more saturated than the ITU
   conversion on the user's footage (bright test footage ×1.36); at 1.0, ×1.03 (mid-tones ×1.00
-  either way).
+  either way). Since FilmCraft 0.21, HLG goes to SDR through the BT.2100 OOTF at the SDR
+  display's gamma (`HlgSdr::Ootf`, upstream's, matching phones and Apple's conversion: no tone
+  map), so `HIGHLIGHT_DESAT` applies to PQ only; the OOTF's gain stays a table (`hlg_gain`, a
+  power per pixel otherwise) for any exponent.
 - The 0.4.10 playback report: one worker in order 12.5–20 pictures a second but the player's three
   together 3.7–8, with 17 jumps back to a keyframe and no cache hits in two seconds. Timeline
   thumbnails (and the Media panel's) read the same source as the player, so each one moved the
@@ -187,9 +191,10 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   renderer never takes a software adapter (`FILMCRAFT_GPU_SOFTWARE=1` lets tests use lavapipe:
   `apt-get install mesa-vulkan-drivers`). `filmcraft-gpu` asks wgpu for no backend: the app's
   `Cargo.toml` names them (dx12/vulkan, metal), or nothing renders on the GPU. Frames that need
-  nothing after rendering (`Pipeline::direct`) come back from the GPU as 8-bit (`render_8bit`),
-  as NV12 for an encoder that `takes_nv12` (Media Foundation; `readout.wgsl` matches
-  `rgba_to_nv12`). The Export dialog says where the time went (`export_counters`). Image
+  nothing after rendering (upstream's `Pipeline::rgba8_direct`) come back from the GPU as 8-bit
+  (`render_rgba8`, its exact sRGB LUT), or as NV12 for an encoder that `takes_nv12` (Media
+  Foundation): `FrameRenderer::render_nv12` runs `readout.wgsl` (matches `rgba_to_nv12`) on that
+  resolved picture. The Export dialog says where the time went (`export_counters`). Image
   sequences decode a run of identical files once (`ImageSequenceSource::recent`), so a graphic
   holding still is decoded and uploaded once. They are bound by the one-at-a-time H.264 encoder
   (`export/src/job.rs` stage clocks: `tests/export_speed.rs`, run with `--ignored --nocapture`);
@@ -209,9 +214,9 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   (`Studio::set_hold`). Ducked music's volume gets none.
 - Two-mic sides (`channels.rs`) are the engine's Channel Mixer (`channel_mixer_a`) on the sound clip;
   `channel_levels` measures the sides without it. Keep pitch (`timing.rs`) is the sound clip's
-  `TrackItem::maintain_pitch`: the engine time-stretches it (WSOLA, `audio-dsp/src/stretch.rs`,
-  read in `render/src/audio.rs` `stretched`, whose chain of frame shifts carries on block to block),
-  never resampling, so voices stay clean. Reversed clips still get the engine's Pitch Shifter,
+  `TrackItem::maintain_pitch`: the engine time-stretches it (upstream's WSOLA since 0.21:
+  `audio-dsp/src/stretch.rs`, read by `render/src/stretch.rs`, each reader continuing its own
+  chain of grains), never resampling, so voices stay clean. Reversed clips still get the engine's Pitch Shifter,
   chained per octave. `fit_pitch` sets either after every speed or reverse change (a new speed edit
   must call it), and `open_project` turns 0.4's Pitch Shifters into the flag (`migrate_pitch`); a
   clip marker "ClipCut pitch" turns it off. Freeze is the engine's

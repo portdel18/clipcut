@@ -1,7 +1,6 @@
-//! Export read-back of the resolved 8-bit picture: RGBA8 as it is, or NV12 converted on the GPU
-//! (`readout.wgsl`) for encoders that take it. Either is a plain copy on the CPU side, where the
-//! float read-back ([`GpuCompositor::read_accumulator`](crate::GpuCompositor)) needs 8 bytes a
-//! pixel, a half-float conversion and then the RGBA8 and YUV conversions.
+//! Export read-back of the resolved 8-bit picture as NV12, converted on the GPU (`readout.wgsl`)
+//! for encoders that take it: a plain copy on the CPU side, where the RGBA8 read-back needs the
+//! YUV conversion after it.
 
 /// The NV12 compute stage and the buffers it reuses from frame to frame.
 pub(crate) struct Readout {
@@ -9,8 +8,6 @@ pub(crate) struct Readout {
     bgl: wgpu::BindGroupLayout,
     /// (storage written by the shader, MAP_READ copy, size): NV12.
     nv12: Option<(wgpu::Buffer, wgpu::Buffer, u64)>,
-    /// MAP_READ copy of the RGBA8 output (rows padded to 256 bytes), and its size.
-    rgba: Option<(wgpu::Buffer, u64)>,
     dims: wgpu::Buffer,
 }
 
@@ -85,7 +82,7 @@ impl Readout {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, bgl, nv12: None, rgba: None, dims }
+        Self { pipeline, bgl, nv12: None, dims }
     }
 
     /// Record the NV12 conversion of `src` (`w` × `h`, `w` a multiple of 4 and `h` even) and its
@@ -135,47 +132,11 @@ impl Readout {
         Some(size)
     }
 
-    /// Record the copy of the RGBA8 output `tex` into the read-back buffer; returns the row pitch.
-    pub(crate) fn record_rgba(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, tex: &wgpu::Texture, w: u32, h: u32) -> Option<u32> {
-        let row = w.checked_mul(4)?.div_ceil(256).checked_mul(256)?;
-        let size = u64::from(row) * u64::from(h);
-        if self.rgba.as_ref().is_none_or(|(_, s)| *s < size) {
-            let b = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readout-rgba-read"),
-                size,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            self.rgba = Some((b, size));
-        }
-        let (buf, _) = self.rgba.as_ref()?;
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyBufferInfo { buffer: buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        Some(row)
-    }
-
     /// The NV12 bytes recorded by [`Readout::record_nv12`], once the GPU has made them.
     pub(crate) fn take_nv12(&self, device: &wgpu::Device) -> Option<Vec<u8>> {
         let (_, read, size) = self.nv12.as_ref()?;
         let out = map(device, read, |data| data.get(..usize::try_from(*size).ok()?).map(<[u8]>::to_vec));
         out.flatten()
-    }
-
-    /// The RGBA8 rows recorded by [`Readout::record_rgba`] without their padding.
-    pub(crate) fn take_rgba(&self, device: &wgpu::Device, w: u32, h: u32, row: u32) -> Option<Vec<u8>> {
-        let (buf, _) = self.rgba.as_ref()?;
-        let (w, h, row) = (w as usize, h as usize, row as usize);
-        map(device, buf, |data| {
-            let mut out = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
-            for y in 0..h {
-                out.extend_from_slice(data.get(y * row..y * row + w * 4)?);
-            }
-            Some(out)
-        })
-        .flatten()
     }
 }
 

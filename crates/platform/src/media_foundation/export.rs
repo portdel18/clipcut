@@ -185,6 +185,7 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
             H264Profile::Baseline => 66,
             H264Profile::Main => 77,
             H264Profile::High => 100,
+            H264Profile::High10 => return Err("H.264 High 10".into()),
         },
     })
 }

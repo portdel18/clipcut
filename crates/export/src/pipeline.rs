@@ -13,7 +13,7 @@ use filmcraft_time::FrameRate;
 use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
-use crate::{ExportError, ExportSettings, FrameRenderer, GpuRendering, Rendered8, Result, build_frame_renderer, note_gpu_fallback, note_gpu_frame};
+use crate::{ExportError, ExportSettings, FrameRenderer, GpuRendering, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame, take_frame_renderer};
 
 /// Image overlays originate outside the project and are expanded to f32 working images. This
 /// admits ordinary 4K artwork while keeping both source decode and resampling bounded.
@@ -66,6 +66,8 @@ impl Geometry {
 struct RendererPool {
     /// Initial capacity, also the maximum number of frame tasks admitted at once.
     capacity: usize,
+    /// What every renderer of the pool runs: a frame is planned for whichever one it gets.
+    caps: filmcraft_render::plan::DeviceCaps,
     renderers: std::sync::Mutex<Vec<Box<dyn FrameRenderer>>>,
     available: std::sync::Condvar,
     /// A renderer panicked: the pool is retired and the rest of the export renders on the CPU.
@@ -75,8 +77,10 @@ struct RendererPool {
 impl RendererPool {
     /// `None` for an empty list (a pool nobody could take from).
     fn new(renderers: Vec<Box<dyn FrameRenderer>>) -> Option<Self> {
-        (!renderers.is_empty()).then(|| Self {
+        let adjust_side = renderers.iter().map(|r| r.caps().adjust_side).min()?;
+        Some(Self {
             capacity: renderers.len(),
+            caps: filmcraft_render::plan::DeviceCaps { adjust_side },
             renderers: std::sync::Mutex::new(renderers),
             available: std::sync::Condvar::new(),
             failed: std::sync::atomic::AtomicBool::new(false),
@@ -148,9 +152,10 @@ pub(crate) struct Pipeline {
     /// Free the pool's float images when the export ends: a standalone export, not one part of a
     /// batch (`ExportSettings::part_of_batch`).
     trim_pool: bool,
-    /// The rendered picture is the output as it is (same size, nothing drawn over it, no limiter,
-    /// SDR without alpha): the renderer can make the output bytes itself.
-    direct: bool,
+    /// Nothing is done to the picture after rendering (SDR, no alpha, rendered at the output size
+    /// with nothing to fit, no overlay): the renderers hand over the final 8-bit frame
+    /// ([`FrameRenderer::render_rgba8`]).
+    rgba8_direct: bool,
     /// Frames are NV12 instead of RGBA8 (the encoder takes NV12: [`Pipeline::set_nv12`]).
     pub nv12: bool,
 }
@@ -166,7 +171,16 @@ impl Drop for Pipeline {
     /// without this a long-lived process holds gigabytes after every export. Caches in use by
     /// another thread (a monitor) are left alone.
     fn drop(&mut self) {
+        // A part of a larger job hands its working renderers to the next part (building them is
+        // most of a short part's setup); a standalone export frees them with the rest.
+        if let Some(pool) = self.renderer.take()
+            && !self.trim_pool
+            && !pool.failed.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            keep_idle_renderers(std::mem::take(&mut *pool.renderers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
+        }
         if self.trim_pool {
+            crate::release_idle_renderers();
             filmcraft_frame::pool::trim_f32();
             filmcraft_codecs::release_idle();
             filmcraft_frame::pool::trim_planes();
@@ -201,16 +215,6 @@ impl Pipeline {
         let w = u32::try_from(rw).map_err(|_| ExportError::Unsupported("rendered picture width is too large".into()))?;
         let h = u32::try_from(rh).map_err(|_| ExportError::Unsupported("rendered picture height is too large".into()))?;
         filmcraft_project::validate_frame_size(w, h).map_err(ExportError::Unsupported)?;
-        let fx = &settings.effects;
-        let direct = (w, h) == (r.width, r.height)
-            && geom.content.is_none_or(|c| c == (rw, rh))
-            && geom.offset == (0, 0)
-            && !hdr_out
-            && !settings.keeps_alpha()
-            && !(fx.image_overlay.enabled && !fx.image_overlay.path.is_empty())
-            && !(fx.name_overlay.enabled && !fx.name_overlay.text.trim().is_empty())
-            && !fx.timecode_overlay.enabled
-            && !fx.video_limiter.enabled;
         let pipe = q.settings.color;
         let out_tf = hdr_out.then(|| filmcraft_color::OutputTransform::new(&pipe, pipe.working.output_space()));
         let opts = RenderOptions { scale: geom.render_scale, captions: settings.burn_captions, working_output: hdr_out, ..Default::default() };
@@ -228,7 +232,7 @@ impl Pipeline {
             let count = rayon::current_num_threads().clamp(2, 4);
             let mut list = Vec::with_capacity(count);
             for _ in 0..count {
-                if let Some(r) = build_frame_renderer() {
+                if let Some(r) = take_frame_renderer() {
                     list.push(r);
                 } else {
                     break;
@@ -236,6 +240,16 @@ impl Pipeline {
             }
             RendererPool::new(list)
         };
+        // what `finish` would do to a rendered frame besides encoding it to 8-bit over black: nothing
+        let name_overlay = effects.name_overlay.enabled && !effects.name_overlay.text.trim().is_empty();
+        let rgba8_direct = !hdr_out
+            && !settings.keeps_alpha()
+            && overlay.is_none()
+            && !name_overlay
+            && !effects.timecode_overlay.enabled
+            && geom.offset == (0, 0)
+            && (w, h) == (r.width, r.height)
+            && geom.content.is_none_or(|c| c == (w as usize, h as usize));
         Ok(Pipeline {
             renderer,
             seq_rate: q.settings.frame_rate,
@@ -254,7 +268,7 @@ impl Pipeline {
             out_tf,
             effects,
             overlay,
-            direct,
+            rgba8_direct,
             nv12: false,
         })
     }
@@ -274,44 +288,58 @@ impl Pipeline {
     /// R'G'B' floats (3 per pixel).
     pub fn frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
         let t = self.rate.tick_of(f);
-        let pool = self.renderer.as_ref().filter(|_| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t));
-        // nothing to do to the picture after rendering: the renderer makes the output bytes (on the
-        // GPU: resolved over black and read back as 8-bit, or converted to NV12 there as well)
-        if let Some(pool) = pool.filter(|_| self.direct) {
-            // the GPU's NV12 conversion takes widths that are a multiple of 4: RGBA8 otherwise
-            let gpu_nv12 = self.nv12 && self.w.is_multiple_of(4);
+        // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot
+        // draw, any internal error) falls back to the CPU reference renderer below. A frame the
+        // planner hands back as one CPU image anyway (an adjustment layer the GPU can't run, a
+        // complex transition, HDR) does not take a pooled renderer: it would render on the CPU
+        // inside the pool, as many frames at a time as there are renderers instead of one per
+        // export thread.
+        let pool = self.renderer.as_ref().filter(|pool| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t, self.opts, pool.caps));
+        if self.rgba8_direct
+            && let Some(pool) = pool
+        {
+            // Nothing is done to this export's picture after rendering: the renderer hands over
+            // the final 8-bit frame instead of a float one for the CPU to convert.
+            let (w, h) = (self.w as usize, self.h as usize);
+            let lim = &self.effects.video_limiter;
+            // an NV12 encoder gets NV12 made on the GPU (whose conversion takes widths that are a
+            // multiple of 4), unless the limiter has to work on the RGB picture first
+            if self.nv12 && !lim.enabled && w.is_multiple_of(4) {
+                let asked = web_time::Instant::now();
+                let got = pool
+                    .with(|r| {
+                        crate::note_lock_wait(asked.elapsed());
+                        r.render_nv12(&self.project, self.seq, t, self.opts, sources)
+                    })
+                    .flatten();
+                if let Some((_, _, nv12)) = got.filter(|(gw, gh, b)| (*gw, *gh) == (w, h) && b.len() == self.frame_len(true)) {
+                    note_gpu_frame();
+                    return (nv12, Vec::new());
+                }
+            }
             let asked = web_time::Instant::now();
             let got = pool
                 .with(|r| {
                     crate::note_lock_wait(asked.elapsed());
-                    r.render_8bit(&self.project, self.seq, t, self.opts, sources, gpu_nv12)
+                    r.render_rgba8(&self.project, self.seq, t, self.opts, sources)
                 })
                 .flatten();
-            match got {
-                Some(Rendered8::Bytes(b)) if b.len() == self.frame_len(gpu_nv12) => {
-                    note_gpu_frame();
-                    if self.nv12 && !gpu_nv12 {
-                        let mut out = Vec::new();
-                        crate::rgba_to_nv12(&b, self.w as usize, self.h as usize, &mut out);
-                        return (out, Vec::new());
-                    }
-                    return (b, Vec::new());
+            if let Some((_, _, mut rgba)) = got.filter(|(gw, gh, px)| (*gw, *gh) == (w, h) && px.len() == w.saturating_mul(h).saturating_mul(4)) {
+                note_gpu_frame();
+                if lim.enabled {
+                    limit_rgba8(&mut rgba, lim.min_percent, lim.max_percent);
                 }
-                Some(Rendered8::Image(img)) => {
-                    note_gpu_frame();
-                    return self.finish(img, t);
+                if self.nv12 {
+                    let mut out = Vec::new();
+                    crate::rgba_to_nv12(&rgba, w, h, &mut out);
+                    return (out, Vec::new());
                 }
-                _ => {
-                    note_gpu_fallback();
-                    return self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t);
-                }
+                return (rgba, Vec::new());
             }
+            // a frame the renderer did not draw (a transition, an error): the CPU reference renders it
+            note_gpu_fallback();
+            return self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t);
         }
-        // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot
-        // draw, any internal error) falls back to the CPU reference renderer below. A frame the
-        // planner hands back as one CPU image anyway (an adjustment layer, a complex transition,
-        // HDR) does not take a pooled renderer: it would render on the CPU inside the pool, as
-        // many frames at a time as there are renderers instead of one per export thread.
         let gpu = match pool {
             Some(pool) => {
                 let asked = web_time::Instant::now();
@@ -338,8 +366,8 @@ impl Pipeline {
         self.finish(img, t)
     }
 
-    /// The rendered picture `img` of time `t` as the output frame: placed, overlays drawn,
-    /// limited, and as RGBA8 (NV12 for an NV12 encoder) or HDR floats.
+    /// The rest of [`frame`](Self::frame) for a rendered picture: fitted into the output frame,
+    /// overlaid, limited and encoded (NV12 for an NV12 encoder).
     fn finish(&self, img: Image, t: filmcraft_time::Tick) -> (Vec<u8>, Vec<f32>) {
         let mut img = self.place(img);
         self.overlays(&mut img, t);
@@ -480,7 +508,7 @@ fn composite(dst: &mut Image, src: &Image, x: i64, y: i64, opacity: f32) {
 
 /// Load a PNG / JPEG overlay as premultiplied linear light, `width` pixels wide.
 fn load_overlay(path: &str, width: f32) -> Result<Image> {
-    let bytes = std::fs::read(path).map_err(|e| ExportError::Io(format!("image overlay {path}: {e}")))?;
+    let bytes = filmcraft_media::reader::read_regular_file(std::path::Path::new(path)).map_err(|e| ExportError::Io(format!("image overlay {path}: {e}")))?;
     let mut reader = image::ImageReader::new(Cursor::new(bytes));
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
