@@ -107,7 +107,15 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   (its first layer may be a shape). The user's own titles live in "Graphics Templates" beside the
   engine's preferences file, so `restore` calls `Studio::set_data_dir` with the app data folder.
 - The player's frames come from `FrameFeed` (`clipcut-core/src/preview.rs`: a project snapshot
-  that renders on any thread at a scale snapped to 1, ½, ¼, ⅛ by `preview_scale`). While playing,
+  that renders on any thread at a scale snapped to 1, ½, ¼, ⅛ by `preview_scale`). It draws on the
+  graphics card with the export's GPU renderer when it can (`set_gpu_renderer`, a pool of up to 4
+  in `gpu_frame`; a frame it can't draw goes to the processor), so the player shows what a GPU
+  export makes: bilinear chroma, where the processor's 8-bit shortcut is nearest-neighbour at
+  sharp colour edges. Media panel's "Draw the player on the graphics card" turns it off
+  (`gpu_drawing`, `clipcut.gpuDrawing`); a renderer that fails or panics turns it off for good
+  (`GPU_FAILED`). Renderers are built one at a time (`gpu_renderer`'s lock): building runs wgpu
+  error scopes, one stack on the shared device, and two at once panicked. Check playback times
+  the drawing on both and counts which drew. While playing,
   `apps/clipcut/src/ahead.rs` renders ahead on 2–3 workers and `frame` serves from it without the
   studio lock. It draws about 30 pictures a second at any speed and frame rate (`render_step`: a
   60 fps video shows every other frame while playing; the sound has every sample). Proxies are the

@@ -707,6 +707,21 @@ function renderMedia() {
    used as soon as it is made, unless "Make them by themselves" is off (clipcut.autoProxies). */
 const PX = { busy: false, job: null, item: null, auto: true, tried: new Set(), hevc: undefined, held: false, checking: false };
 try { PX.auto = localStorage.getItem('clipcut.autoProxies') !== 'off'; } catch (_) { /* default */ }
+/* The player draws on the graphics card when it can (as exports do), unless turned off
+   (clipcut.gpuDrawing). `gpu_drawing` answers null when no graphics card can. */
+let gpuDraw = null;
+async function setGpuDrawing(on) {
+  try { gpuDraw = await invoke('gpu_drawing', { on }); } catch (_) { gpuDraw = null; }
+  if (on !== undefined) try { localStorage.setItem('clipcut.gpuDrawing', on ? 'on' : 'off'); } catch (_) { /* remembered for this session */ }
+  $('#gpu-draw-row').hidden = gpuDraw === null;
+  $('#gpu-draw').checked = !!gpuDraw;
+  if (on !== undefined && !S.playing && has()) showFrame(S.t);
+}
+{
+  let off = false;
+  try { off = localStorage.getItem('clipcut.gpuDrawing') === 'off'; } catch (_) { /* default: on */ }
+  setGpuDrawing(off ? false : undefined);
+}
 const mediaName = item => (S.tl.media.find(m => m.item === item) || {}).name || 'the video';
 function renderProxies() {
   const videos = S.tl.media.filter(m => m.kind === 'video');
@@ -5062,6 +5077,7 @@ click('#check-copy', copyCheck);
 click('#colour-check', checkColour);
 click('#check-close', () => $('#check-dlg').close());
 $('#proxy-auto').addEventListener('change', e => setAutoProxies(e.target.checked));
+$('#gpu-draw').addEventListener('change', e => setGpuDrawing(e.target.checked));
 $('#proxy-use').addEventListener('change', e => edit('set_proxies', { on: e.target.checked }));
 // the player's quality is the viewer's own choice
 try { const q = localStorage.getItem('clipcut.quality'); if (q && [...$('#quality').options].some(o => o.value === q)) $('#quality').value = q; } catch (_) {}
