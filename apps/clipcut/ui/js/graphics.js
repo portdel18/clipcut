@@ -124,7 +124,7 @@ function wireStill() {
 }
 
 /* ---------- Graphics: Clip Studio over the editor; its graphics come in as clips ---------- */
-const TOOL_NAMES = { ul: 'Underline', mp: 'Map', sp: 'Split screen', sz: 'Scroll zoom', tl: 'Timeline', nm: 'Numbers', au: 'Audiogram', lt: 'Lower third' };
+const TOOL_NAMES = { ul: 'Underline', mp: 'Map', sp: 'Split screen', sz: 'Scroll zoom', tl: 'Timeline', nm: 'Numbers', au: 'Audiogram', lt: 'Lower third', cl: 'Closer' };
 const GR = { loaded: null, batch: false };
 /** Graphics covers the editor: while it shows, the editor underneath can't take focus or clicks. */
 function showGraphicsView(on) {

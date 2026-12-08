@@ -1,6 +1,6 @@
 {
   "source": "https://github.com/portdel18/clip-stu",
-  "commit": "94080b24a6ab1e464af76d1bd91395a0b81afcc6",
+  "commit": "56dd325724faed47c27d5b2a00b0d3594960328f",
   "libraries": {
     "maplibre-gl": "5.24.0",
     "mp4-muxer": "5.2.2",

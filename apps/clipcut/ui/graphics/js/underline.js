@@ -33,12 +33,15 @@ const FONTS = [
 
 const UL_SAMPLE = 'City council approves $2.4 billion transit plan after six-hour debate';
 const sampleSpan = phrase => { const i = UL_SAMPLE.indexOf(phrase); return { start: i, end: i + phrase.length, color: null }; };
+// The dictionary card's sample: definitions in the text box, one per line (more than one are numbered)
+const DICT_SAMPLE = 'A long speech or other delaying tactic used to block a vote in a legislature without breaking its rules.\nThe act of using such a tactic.';
 const UL_DEFAULT = {
   src: 'paste', mode: 'text',
   text: UL_SAMPLE,
   spans: [sampleSpan('approves $2.4 billion transit plan'), sampleSpan('six-hour debate')],
   source: 'The Daily Ledger · October 14, 2026',
   quote: false, quoteName: '', quoteTitle: '',
+  dict: false, dictWord: 'fil·i·bus·ter', dictPron: '/ˈfɪl.əˌbʌs.tər/', dictPos: 'noun',
   style: 'underline', color: '#FF3B30', thick: 9, offset: 14, hlHeight: 55, hlOpacity: 0.9, hlTextOn: false, hlText: '#FFFFFF',
   bg: '#0F1B2D', transparent: false, bgFit: 'grid', bgGrid: 'even', bgCols: 4, bgGap: 8, bgDim: 0.55, bgBlur: 0, bgDrift: true, fg: '#141414', srcColor: '#6E6A64', card: true, cardColor: '#FFFFFF', shotFit: 'contain',
   font: 'Playfair Display', customFont: '', weight: 700, size: 96, srcSize: 28, lineHeight: 1.12, align: 'left', valign: 'center', autoFit: true,
@@ -46,14 +49,15 @@ const UL_DEFAULT = {
   camera: 'push', push: 4, followMax: 2.2, followReturn: true,
   out: { aspect: '16:9', quality: '1080', fps: 30, format: 'mp4' },
 };
-const UL_PRESET_KEYS = ['style', 'color', 'thick', 'offset', 'hlHeight', 'hlOpacity', 'hlTextOn', 'hlText', 'bg', 'transparent', 'bgFit', 'bgGrid', 'bgCols', 'bgGap', 'bgDim', 'bgBlur', 'bgDrift', 'fg', 'srcColor', 'card', 'cardColor', 'shotFit', 'quote', 'font', 'customFont', 'weight', 'size', 'srcSize', 'lineHeight', 'align', 'valign', 'autoFit', 'intro', 'wordGap', 'delay', 'draw', 'gap', 'hold', 'ease', 'order', 'matchSpeed', 'camera', 'push', 'followMax', 'followReturn', 'out'];
+const UL_PRESET_KEYS = ['style', 'color', 'thick', 'offset', 'hlHeight', 'hlOpacity', 'hlTextOn', 'hlText', 'bg', 'transparent', 'bgFit', 'bgGrid', 'bgCols', 'bgGap', 'bgDim', 'bgBlur', 'bgDrift', 'fg', 'srcColor', 'card', 'cardColor', 'shotFit', 'quote', 'dict', 'font', 'customFont', 'weight', 'size', 'srcSize', 'lineHeight', 'align', 'valign', 'autoFit', 'intro', 'wordGap', 'delay', 'draw', 'gap', 'hold', 'ease', 'order', 'matchSpeed', 'camera', 'push', 'followMax', 'followReturn', 'out'];
 const UL_BUILTINS = {
-  'News red underline': { style: 'underline', color: '#FF3B30', thick: 9, offset: 14, bg: '#0F1B2D', fg: '#141414', srcColor: '#6E6A64', card: true, cardColor: '#FFFFFF', quote: false, font: 'Playfair Display', weight: 700, size: 96, lineHeight: 1.12, align: 'left', valign: 'center', intro: 'fade', draw: 0.9, gap: 0.3, hold: 1.6, ease: 'smooth', camera: 'push', push: 4 },
+  'News red underline': { style: 'underline', color: '#FF3B30', thick: 9, offset: 14, bg: '#0F1B2D', fg: '#141414', srcColor: '#6E6A64', card: true, cardColor: '#FFFFFF', quote: false, dict: false, font: 'Playfair Display', weight: 700, size: 96, lineHeight: 1.12, align: 'left', valign: 'center', intro: 'fade', draw: 0.9, gap: 0.3, hold: 1.6, ease: 'smooth', camera: 'push', push: 4 },
   'Headline over a photo grid': { style: 'highlight', color: '#FFD60A', hlHeight: 58, hlOpacity: 0.95, hlTextOn: false, bg: '#0B0B0C', fg: '#111111', card: true, cardColor: '#FFFFFF', bgFit: 'grid', bgGrid: 'tilted', bgCols: 4, bgGap: 10, bgDim: 0.6, bgBlur: 1, bgDrift: true, intro: 'rise', ease: 'snappy', camera: 'push', push: 4 },
-  'Yellow highlighter': { style: 'highlight', color: '#FFD60A', hlHeight: 58, hlOpacity: 0.95, hlTextOn: false, bg: '#E6E1D7', fg: '#111111', srcColor: '#6E6A64', card: true, cardColor: '#FFFFFF', quote: false, font: 'Libre Franklin', weight: 700, size: 92, lineHeight: 1.15, align: 'left', intro: 'none', draw: 0.7, gap: 0.25, ease: 'snappy', camera: 'push', push: 6 },
-  'Quote card': { style: 'marker', color: '#F4C443', thick: 10, offset: 16, bg: '#111111', fg: '#F5F1EA', srcColor: '#A39D93', card: false, quote: true, font: 'DM Serif Display', weight: 400, size: 100, lineHeight: 1.15, align: 'left', valign: 'center', intro: 'rise', draw: 1.0, ease: 'smooth', camera: 'still' },
-  'Vertical punch (9:16)': { style: 'highlight', color: '#FF3B30', hlHeight: 100, hlOpacity: 1, hlTextOn: true, hlText: '#FFFFFF', bg: '#000000', fg: '#FFFFFF', srcColor: '#A39D93', card: false, quote: false, font: 'Bebas Neue', weight: 400, size: 150, lineHeight: 1.0, align: 'center', valign: 'center', intro: 'rise', draw: 0.5, gap: 0.15, ease: 'snappy', camera: 'follow', followMax: 1.5, followReturn: false, out: { aspect: '9:16' } },
-  'Word-by-word quote': { style: 'marker', color: '#F4C443', thick: 10, offset: 16, bg: '#111111', fg: '#F5F1EA', srcColor: '#A39D93', card: false, quote: true, font: 'DM Serif Display', weight: 400, size: 96, lineHeight: 1.15, align: 'left', valign: 'center', intro: 'words', wordGap: 0.14, delay: 0.3, draw: 0.9, ease: 'smooth', camera: 'push', push: 3 },
+  'Yellow highlighter': { style: 'highlight', color: '#FFD60A', hlHeight: 58, hlOpacity: 0.95, hlTextOn: false, bg: '#E6E1D7', fg: '#111111', srcColor: '#6E6A64', card: true, cardColor: '#FFFFFF', quote: false, dict: false, font: 'Libre Franklin', weight: 700, size: 92, lineHeight: 1.15, align: 'left', intro: 'none', draw: 0.7, gap: 0.25, ease: 'snappy', camera: 'push', push: 6 },
+  'Quote card': { style: 'marker', color: '#F4C443', thick: 10, offset: 16, bg: '#111111', fg: '#F5F1EA', srcColor: '#A39D93', card: false, quote: true, dict: false, font: 'DM Serif Display', weight: 400, size: 100, lineHeight: 1.15, align: 'left', valign: 'center', intro: 'rise', draw: 1.0, ease: 'smooth', camera: 'still' },
+  'Vertical punch (9:16)': { style: 'highlight', color: '#FF3B30', hlHeight: 100, hlOpacity: 1, hlTextOn: true, hlText: '#FFFFFF', bg: '#000000', fg: '#FFFFFF', srcColor: '#A39D93', card: false, quote: false, dict: false, font: 'Bebas Neue', weight: 400, size: 150, lineHeight: 1.0, align: 'center', valign: 'center', intro: 'rise', draw: 0.5, gap: 0.15, ease: 'snappy', camera: 'follow', followMax: 1.5, followReturn: false, out: { aspect: '9:16' } },
+  'Word-by-word quote': { style: 'marker', color: '#F4C443', thick: 10, offset: 16, bg: '#111111', fg: '#F5F1EA', srcColor: '#A39D93', card: false, quote: true, dict: false, font: 'DM Serif Display', weight: 400, size: 96, lineHeight: 1.15, align: 'left', valign: 'center', intro: 'words', wordGap: 0.14, delay: 0.3, draw: 0.9, ease: 'smooth', camera: 'push', push: 3 },
+  'Dictionary entry': { style: 'highlight', color: '#FFD60A', hlHeight: 58, hlOpacity: 0.95, hlTextOn: false, bg: '#1B2430', transparent: false, fg: '#141414', srcColor: '#6E6A64', card: true, cardColor: '#FFFFFF', quote: false, dict: true, font: 'Source Serif 4', weight: 400, size: 60, srcSize: 24, lineHeight: 1.3, align: 'left', valign: 'center', intro: 'fade', draw: 0.9, gap: 0.3, hold: 1.8, ease: 'smooth', camera: 'push', push: 3 },
   'Screenshot callout': { style: 'circle', color: '#FF3B30', thick: 8, bg: '#1A1A1A', card: true, shotFit: 'contain', intro: 'fade', draw: 1.0, gap: 0.4, hold: 1.6, ease: 'smooth', camera: 'follow', followMax: 2.4, followReturn: true },
 };
 
@@ -89,10 +93,11 @@ async function ulEnsureFonts() {
 
 function wrapText(ctx, text, maxW) {
   const lines = [];
-  let idx = 0;
+  let idx = 0, para_i = 0;
   for (const para of text.split('\n')) {
     const re = /\S+/g; let m; let cur = null;
-    const push = c => { const t = text.slice(c.s, c.e); lines.push({ s: c.s, e: c.e, text: t, width: ctx.measureText(t).width }); };
+    const first = lines.length;
+    const push = c => { const t = text.slice(c.s, c.e); lines.push({ s: c.s, e: c.e, text: t, width: ctx.measureText(t).width, p: para_i, first: lines.length === first }); };
     let any = false;
     while ((m = re.exec(para))) {
       any = true;
@@ -102,8 +107,8 @@ function wrapText(ctx, text, maxW) {
       else { push(cur); cur = { s, e }; }
     }
     if (cur) push(cur);
-    if (!any) lines.push({ s: idx, e: idx, text: '', width: 0 });
-    idx += para.length + 1;
+    if (!any) lines.push({ s: idx, e: idx, text: '', width: 0, p: para_i, first: true, blank: true });
+    idx += para.length + 1; para_i++;
   }
   return lines;
 }
@@ -119,7 +124,12 @@ function textLayout(ctx, W, H, minSide) {
   const cardPad = ul.card ? Math.round(minSide * 0.055) : 0;
   const stack = ulFontStack();
   const srcText = (ul.source || '').trim().toUpperCase();
-  const quoteOn = !!ul.quote;
+  // a dictionary card: the word, its pronunciation and part of speech over the definitions (the text), numbered
+  // when there is more than one; the source line goes under them. It takes the place of the quote card.
+  const dictOn = !!ul.dict;
+  const quoteOn = !!ul.quote && !dictOn;
+  const numbered = dictOn && ul.text.split('\n').filter(x => x.trim()).length > 1;
+  const dWord = dictOn ? (ul.dictWord || '').trim() : '', dPron = dictOn ? (ul.dictPron || '').trim() : '', dPos = dictOn ? (ul.dictPos || '').trim() : '';
   const qName = quoteOn ? (ul.quoteName || '').trim() : '';
   const qTitle = quoteOn ? (ul.quoteTitle || '').trim() : '';
   const hasAttr = quoteOn && !!(qName || qTitle || headshot);
@@ -147,10 +157,20 @@ function textLayout(ctx, W, H, minSide) {
   }
   const srcLH = srcSize * 1.35;
   const srcBlock = srcText ? Math.round(srcSize * 2.3 + (srcLines.length - 1) * srcLH) : 0;
-  let size = ul.size, lines = [], qBlock = 0, qGlyph = null, attrBlock = 0, attrSize = 0;
+  let size = ul.size, lines = [], qBlock = 0, qGlyph = null, attrBlock = 0, attrSize = 0, numW = 0, dictBlock = 0, dict = null;
   for (let i = 0; i < 60; i++) {
+    numW = numbered ? size * 1.05 : 0;
     ctx.font = `${ul.weight} ${size}px ${stack}`;
-    lines = wrapText(ctx, ul.text, maxW);
+    lines = wrapText(ctx, ul.text, maxW - numW);
+    if (dictOn) {
+      const hw = Math.round(size * 1.5), ps = Math.round(size * 0.62);
+      ctx.font = `700 ${hw}px ${stack}`; const wordW = dWord ? ctx.measureText(dWord).width : 0;
+      ctx.font = `400 ${ps}px ${stack}`; const pronW = dPron ? ctx.measureText(dPron).width : 0;
+      ctx.font = `italic 400 ${ps}px ${stack}`; const posW = dPos ? ctx.measureText(dPos).width : 0;
+      const gapW = pronW && posW ? ps * 0.9 : 0;
+      dict = { word: dWord, pron: dPron, pos: dPos, hw, ps, wordW, pronW, posW, gapW, line2W: pronW + gapW + posW };
+      dictBlock = Math.round((dWord ? hw * 1.12 : 0) + (dict.line2W ? ps * 1.55 : 0) + size * 0.8);
+    }
     if (quoteOn) {
       const qs = Math.round(size * 1.9);
       ctx.font = `${ul.weight} ${qs}px ${stack}`;
@@ -161,9 +181,9 @@ function textLayout(ctx, W, H, minSide) {
     }
     attrSize = Math.max(Math.round(minSide * 0.024), Math.round(size * 0.3));
     attrBlock = hasAttr ? Math.round(size * 0.5 + Math.max(attrSize * 2.4, headshot ? attrSize * 2.9 : 0)) : 0;
-    const availH = H - 2 * pad - 2 * cardPad - srcBlock - qBlock - attrBlock;
+    const availH = H - 2 * pad - 2 * cardPad - srcBlock - qBlock - attrBlock - dictBlock;
     const tooTall = lines.length * size * ul.lineHeight > availH;
-    const tooWide = lines.some(l => l.width > maxW + 1);
+    const tooWide = lines.some(l => l.width + numW > maxW + 1) || (dict && Math.max(dict.wordW, dict.line2W) > maxW + 1);
     if (!ul.autoFit || (!tooTall && !tooWide) || size <= 14) break;
     size = Math.max(14, Math.floor(size * 0.95));
   }
@@ -184,20 +204,35 @@ function textLayout(ctx, W, H, minSide) {
     ctx.font = `500 ${Math.round(attrSize * 0.82)}px ${SRC_STACK}`; const tw = qTitle ? ctx.measureText(qTitle).width : 0;
     attr = { d, nameTxt, title: qTitle, size: attrSize, w: d + (d ? attrSize * 0.7 : 0) + Math.max(nw, tw) };
   }
-  const contentW = Math.max(srcW, ...lines.map(l => l.width), attr ? attr.w : 0, 1);
+  const contentW = Math.max(srcW, ...lines.map(l => l.width + numW), attr ? attr.w : 0, dict ? Math.max(dict.wordW, dict.line2W) : 0, 1);
   const innerW = ul.card ? Math.min(maxW, contentW) : maxW;
-  const boxW = innerW + 2 * cardPad, boxH = srcBlock + qBlock + textH + attrBlock + 2 * cardPad;
+  const boxW = innerW + 2 * cardPad, boxH = srcBlock + qBlock + dictBlock + textH + attrBlock + 2 * cardPad;
   const boxX = (W - boxW) / 2;
   const boxY = ul.valign === 'top' ? pad : ul.valign === 'bottom' ? H - pad - boxH : (H - boxH) / 2;
   const innerX = boxX + cardPad, innerY = boxY + cardPad;
   const baseOff = (lh - (asc + desc)) / 2 + asc;
-  const textTop = innerY + srcBlock + qBlock;
+  const textTop = innerY + (dictOn ? dictBlock : srcBlock + qBlock);
   lines.forEach((ln, i) => {
     ln.i = i;
-    ln.x = ul.align === 'center' ? innerX + (innerW - ln.width) / 2 : innerX;
+    ln.x = ul.align === 'center' ? innerX + numW + (innerW - numW - ln.width) / 2 : innerX + numW;
     ln.baseline = textTop + i * lh + baseOff;
   });
-  const src = srcText ? { size: srcSize, lh: srcLH, y: innerY + srcSize * 1.05, lines: srcLines.map(l => ({ text: l.text, x: ul.align === 'center' ? innerX + (innerW - l.w) / 2 : innerX })) } : null;
+  // the dictionary card's source sits under the definitions, at the right (or centered)
+  const srcAt = l => (ul.align === 'center' ? innerX + (innerW - l.w) / 2 : dictOn ? innerX + innerW - l.w : innerX);
+  const src = srcText ? { size: srcSize, lh: srcLH, y: dictOn ? textTop + textH + srcSize * 1.7 : innerY + srcSize * 1.05, lines: srcLines.map(l => ({ text: l.text, x: srcAt(l) })) } : null;
+  if (dict) {
+    const mid = w => (ul.align === 'center' ? innerX + (innerW - w) / 2 : innerX);
+    dict.wordX = mid(dict.wordW); dict.wordY = innerY + dict.hw * 0.86;
+    dict.pronX = mid(dict.line2W); dict.posX = dict.pronX + dict.pronW + dict.gapW;
+    dict.line2Y = innerY + (dWord ? dict.hw * 1.12 : 0) + dict.ps * 1.0;
+    dict.ruleY = textTop - size * 0.42; dict.ruleX = innerX; dict.ruleW = innerW;
+  }
+  // numbers for the definitions, by their paragraph's first line
+  const nums = [];
+  if (numbered) {
+    let n = 0;
+    for (const ln of lines) if (ln.first && !ln.blank) nums.push({ text: String(++n), x: ln.x - numW, baseline: ln.baseline, li: ln.i, s: ln.s });
+  }
   let quote = null;
   if (quoteOn && qGlyph) {
     ctx.font = `${ul.weight} ${qGlyph.size}px ${stack}`;
@@ -239,7 +274,7 @@ function textLayout(ctx, W, H, minSide) {
   const f = spans[0]?.segs[0];
   const focus = f ? { x: (f.x0 + f.x1) / 2, y: f.mid } : { x: W / 2, y: H / 2 };
   return {
-    mode: 'text', W, H, minSide, size, srcShrunk: srcSize < srcWanted ? srcSize : 0, stack, asc, desc, xh, lh, lines, nWords, src, quote, attr, spans, focus,
+    mode: 'text', W, H, minSide, size, srcShrunk: srcSize < srcWanted ? srcSize : 0, stack, asc, desc, xh, lh, lines, nWords, src, quote, attr, dict, nums, spans, focus,
     hlPadX: size * 0.08, over: size * 0.05,
     box: { x: boxX, y: boxY, w: boxW, h: boxH, r: Math.round(minSide * 0.012) },
     content: { x: 0, y: 0, w: W, h: H },
@@ -468,6 +503,17 @@ function ulDraw(ctx, L, TL, t, { fillBg = true, edit = false } = {}) {
       L.src.lines.forEach((ln, k) => ctx.fillText(ln.text, ln.x, L.src.y + k * L.src.lh + cs.dy));
       ctx.restore();
     }
+    if (L.dict) {
+      const D = L.dict;
+      ctx.save();
+      ctx.globalAlpha = cs.a; ctx.textBaseline = 'alphabetic';
+      if (D.word) { ctx.font = `700 ${D.hw}px ${L.stack}`; ctx.fillStyle = ul.fg; ctx.fillText(D.word, D.wordX, D.wordY + cs.dy); }
+      if (D.pron) { ctx.font = `400 ${D.ps}px ${L.stack}`; ctx.fillStyle = ul.srcColor; ctx.fillText(D.pron, D.pronX, D.line2Y + cs.dy); }
+      if (D.pos) { ctx.font = `italic 400 ${D.ps}px ${L.stack}`; ctx.fillStyle = ul.fg; ctx.globalAlpha = cs.a * 0.75; ctx.fillText(D.pos, D.posX, D.line2Y + cs.dy); }
+      ctx.globalAlpha = cs.a * 0.4; ctx.fillStyle = ul.srcColor;
+      ctx.fillRect(D.ruleX, D.ruleY + cs.dy, D.ruleW, Math.max(1.5, L.size * 0.035));
+      ctx.restore();
+    }
     if (L.quote) {
       ctx.save();
       ctx.globalAlpha = cs.a;
@@ -509,7 +555,18 @@ function ulDraw(ctx, L, TL, t, { fillBg = true, edit = false } = {}) {
 
   // Text, quote attribution
   if (L.mode === 'text') {
-    ctx.font = `${ul.weight} ${L.size}px ${L.stack}`; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = ul.fg;
+    ctx.textBaseline = 'alphabetic';
+    if (L.nums && L.nums.length) {
+      ctx.font = `700 ${L.size}px ${L.stack}`; ctx.fillStyle = ul.srcColor;
+      for (const n of L.nums) {
+        const ln = L.lines[n.li];
+        const st = intro === 'words' && !edit ? (ln.words[0] ? wordState(L, ln.words[0].k, t) : { a: 1, dy: 0 }) : lineState(n.li);
+        if (st.a <= 0) continue;
+        ctx.globalAlpha = st.a; ctx.fillText(n.text, n.x, n.baseline + st.dy);
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.font = `${ul.weight} ${L.size}px ${L.stack}`; ctx.fillStyle = ul.fg;
     for (const ln of L.lines) {
       if (intro === 'words' && !edit) {
         for (const w of ln.words) {
@@ -667,7 +724,7 @@ function ulRefresh() {
     : ul.out.format === 'png-seq' ? 'PNG frames import into Premiere, Resolve, After Effects, and Final Cut as an image sequence.' : '';
   ulRenderTrack();
   if (ulPlayer.t > ulTL.total) ulPlayer.seek(ulTL.total); else { ulPaint(ulPlayer.t); ulPlayer.sync(); }
-  $('#ul-sample-tag').hidden = ul.text !== UL_SAMPLE;
+  $('#ul-sample-tag').hidden = ul.text !== UL_SAMPLE && ul.text !== DICT_SAMPLE;
   saveSoon('ul', ul);
 }
 function ulRenderTrack() {
@@ -1017,7 +1074,8 @@ function ulStyleFields() {
   $('#ul-hltext-f').hidden = st !== 'highlight';
   $('#ul-hltext-c').hidden = !ul.hlTextOn;
   $('#ul-cardcolor-f').hidden = !ul.card;
-  $('#ul-quote-f').hidden = !ul.quote;
+  $('#ul-quote-f').hidden = !ul.quote || ul.dict;
+  $('#ul-dict-f').hidden = !ul.dict;
   $('#ul-push-f').hidden = ul.camera !== 'push';
   $('#ul-follow-f').hidden = ul.camera !== 'follow';
   $('#ul-wordgap-f').hidden = ul.intro !== 'words';
@@ -1028,7 +1086,26 @@ buildFontSelect();
 $('#ul-text').value = ul.text;
 $('#ul-text').addEventListener('input', e => setUlText(e.target.value));
 bind.ul.source = bindText('ul-source', ul, 'source', ulChanged);
-bindCheck('ul-quote', ul, 'quote', ulChanged);
+bind.ul.quote = bindCheck('ul-quote', ul, 'quote', key => {
+  if (ul.quote && ul.dict) bind.ul.dict.set(false);
+  ulChanged(key);
+});
+bind.ul.dict = bindCheck('ul-dict', ul, 'dict', key => {
+  if (ul.dict && ul.quote) bind.ul.quote.set(false);
+  dictSample();
+  ulChanged(key);
+});
+/** The headline sample becomes a definition when the dictionary card comes on (a text of your own stays). */
+function dictSample() {
+  if (!ul.dict || ul.text !== UL_SAMPLE) return;
+  setUlText(DICT_SAMPLE, { keepSpans: false });
+  const i = DICT_SAMPLE.indexOf('block a vote');
+  ul.spans = [{ start: i, end: i + 'block a vote'.length, color: null }];
+  ulRenderSpans(); ulRefresh();
+}
+bindText('ul-dword', ul, 'dictWord', ulChanged);
+bindText('ul-dpron', ul, 'dictPron', ulChanged);
+bindText('ul-dpos', ul, 'dictPos', ulChanged);
 bindText('ul-qname', ul, 'quoteName', ulChanged);
 bindText('ul-qtitle', ul, 'quoteTitle', ulChanged);
 bindSeg('ul-style', ul, 'style', ulChanged);
@@ -1122,7 +1199,7 @@ buildOutputPanel('ul', ul.out, ulChanged, {
   renderBoth: () => renderBoth(ul.out, () => { ulFit(); ulRefresh(); }, ulRenderOne),
   still: ulStill,
 });
-buildPresetPanel('ul', ul, UL_PRESET_KEYS, UL_BUILTINS, () => { ulStyleFields(); ulEnsureFonts().then(ulRefresh); ulFit(); ulRefresh(); });
+buildPresetPanel('ul', ul, UL_PRESET_KEYS, UL_BUILTINS, () => { ulStyleFields(); dictSample(); ulEnsureFonts().then(ulRefresh); ulFit(); ulRefresh(); });
 
 function ulFit() { fitViewer(ulMonitor, ulViewer, ul.out.aspect); ulPaint(ulPlayer.t); }
 new ResizeObserver(() => { if (!$('#tool-ul').hidden) ulFit(); }).observe(ulMonitor);
