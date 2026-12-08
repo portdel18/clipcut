@@ -241,13 +241,13 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
         let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
-        effected(item, &read, a0, n, sr, w, None)
+        effected(item, &read, 0, a0, n, sr, w, None)
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w, Some(&src))
+        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), source_ident(src.info()), a0, n, sr, w, Some(&src))
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -346,8 +346,26 @@ pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
 /// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
-    let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
+/// Which media a clip's sound comes from, for the time stretch's chains (see `stretch::key`).
+fn source_ident(info: &filmcraft_media::MediaInfo) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&info.name, info.duration.0, info.file_size, &info.container).hash(&mut h);
+    h.finish()
+}
+
+/// `media` identifies the source ([`source_ident`]; 0 for a nested sequence's mix).
+fn effected(
+    item: &TrackItem,
+    src: SourceAudio,
+    media: u64,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    w: usize,
+    source: Option<&filmcraft_media::SharedSource>,
+) -> Vec<Vec<f32>> {
+    let read = |x0: i64, len: usize| raw_channels(item, src, media, x0, len, sr, w);
     if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, a0, n, sr, &read, source) } else { read(a0, n) }
 }
 
@@ -367,7 +385,7 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2, Some(&src));
+        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), source_ident(src.info()), a0, n, sr, 2, Some(&src));
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;
@@ -449,7 +467,7 @@ fn read_speed(item: &TrackItem) -> f64 {
 /// The clip's audio (after speed/reverse) for timeline samples `[x0, x0 + len)` as `w` channels
 /// (2: stereo, mono sources on both sides, 5.1 sources folded down; 6: 5.1), with silence outside
 /// the clip.
-fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32, w: usize) -> Vec<Vec<f32>> {
+fn raw_channels(item: &TrackItem, src: SourceAudio, media: u64, x0: i64, len: usize, sr: u32, w: usize) -> Vec<Vec<f32>> {
     let mut out = vec![vec![0.0f32; len]; w];
     let item_s0 = item.start.to_units_floor(sr as i64);
     let item_s1 = item.end().to_units_floor(sr as i64);
@@ -471,7 +489,7 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
         ramped(item, src, a0, n, sr)
     } else if (speed - 1.0).abs() < 1e-9 && !item.reverse {
         src(src_start_ticks.to_units_floor(sr as i64), n)
-    } else if let Some(stretched) = crate::stretch::applies(item, speed).then(|| crate::stretch::read(item, src, a0, n, sr, w)).flatten() {
+    } else if let Some(stretched) = crate::stretch::applies(item, speed).then(|| crate::stretch::read(item, src, media, a0, n, sr, w)).flatten() {
         // Maintain Audio Pitch: time-stretched (falls back to varispeed for a span too long to read)
         Some(stretched)
     } else {
@@ -626,8 +644,8 @@ mod tests {
     #[test]
     fn blocks_of_a_clip_above_the_speed_cap_stay_contiguous() {
         let it = item(1000.0);
-        let whole = raw_channels(&it, &ramp, 0, 200, 48_000, 2);
-        let second = raw_channels(&it, &ramp, 100, 100, 48_000, 2);
+        let whole = raw_channels(&it, &ramp, 0, 0, 200, 48_000, 2);
+        let second = raw_channels(&it, &ramp, 0, 100, 100, 48_000, 2);
         assert!((second[0][0] - whole[0][100]).abs() < 1e-4, "block 2 starts at {}, the whole read has {} there", second[0][0], whole[0][100]);
     }
 }

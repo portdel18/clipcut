@@ -105,11 +105,13 @@ fn cache() -> &'static Mutex<Chains> {
     C.get_or_init(Default::default)
 }
 
-fn key(item: &TrackItem, sr: u32, w: usize) -> Key {
+/// `media` tells apart the sources behind clips with the same ids (two projects open, tests side by
+/// side): a chain found by ids alone could carry on from another file's sound.
+fn key(item: &TrackItem, media: u64, sr: u32, w: usize) -> Key {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (item.item, item.start, item.duration, item.source_in, item.speed.to_bits(), item.reverse, item.audio_stream).hash(&mut h);
-    (&item.source_channels, w).hash(&mut h);
+    (&item.source_channels, w, media).hash(&mut h);
     (item.id.0, h.finish(), sr)
 }
 
@@ -123,7 +125,7 @@ pub(crate) fn applies(item: &TrackItem, speed: f64) -> bool {
 /// to the clip's speed with its pitch kept, in the source's channels; the channels the clip does
 /// not play on a track of `w` channels are left silent. `None` when the source has no audio there
 /// or the span is too long to read at once (the caller then resamples).
-pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
+pub(crate) fn read(item: &TrackItem, src: SourceAudio, media: u64, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
     let ws = Wsola::new(sr);
     let (h, tol) = (ws.hop() as i64, ws.tolerance() as i64);
     let last = a0.checked_add(i64::try_from(n).ok()?)?.checked_sub(1)?;
@@ -138,7 +140,7 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let nominal = |k: i64| q_at(k.saturating_mul(h));
     // the clip's own source in playing order, `[q_in, q_out)`: grains read silence outside it
     let (q_in, q_out) = (q_at(item.start.to_units_floor(rate)), q_at(item.end().to_units_floor(rate)));
-    let key = key(item, sr, w);
+    let key = key(item, media, sr, w);
     // this reader's chain: the one its previous read left off at `a0`
     let taken = cache().lock().unwrap_or_else(|e| e.into_inner()).take(key, a0);
     // `before`: the position of grain `first - 1`, which the chain continues from
