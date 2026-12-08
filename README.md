@@ -34,6 +34,14 @@ Your footage stays on your computer: ClipCut reads it from disk and writes expor
 
 ## Using it
 
+**Projects.** ClipCut opens on your projects: every one in `Documents\ClipCut` and the ones you
+opened from elsewhere, newest first, each with a picture of it and its length. Click one to open it,
+or **New project**; the one you were editing is open behind, so **Back to editing** (or Esc) is
+instant. **⋯** (or a right-click) on a project renames, duplicates, shows it in its folder or moves
+it to the Recycle Bin (with its folder, when that holds only ClipCut's own Graphics, Voiceovers,
+Cut-outs and Proxies). **Projects** in the top bar (`Ctrl+Shift+O`) comes back here; the project's
+name in the top bar renames it or saves it somewhere else (**Save as…**, `Ctrl+Shift+S`).
+
 **Adding clips.** **Import** (`Ctrl+I`) or drop videos on the window: they go to the end of the main
 track, in order. Drag a Media card onto the timeline to put it between clips, or press its **+** to add
 it at the end again.

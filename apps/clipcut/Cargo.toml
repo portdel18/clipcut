@@ -36,6 +36,8 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
 sha2 = "0.10"
+# the home screen moves deleted projects to the Recycle Bin (MIT)
+trash = "5"
 minisign-verify = "0.3"
 base64 = "0.22"
 cpal = "0.16"
