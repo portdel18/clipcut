@@ -44,12 +44,17 @@ const clone = v => JSON.parse(JSON.stringify(v));
    the page holding it in a frame: { aspect, begin({name, width, height, fps}) → job, frame(job, i, bytes, ext),
    audio(job, wavBytes), finish(job, info), abort(job) }. Each output panel then gets "Add to video", which
    renders through the same draw function and hands the frames to the app instead of downloading them.
-   The app may also hand over its video's frame (CS.hosted.setBackdrop) to preview graphics over it. */
+   The app may also hand over its video's frame (CS.hosted.setBackdrop) to preview graphics over it.
+   Clip Studio's own desktop app (desktop/) sets window.__clipStudioDesktop instead: only save and model,
+   so files go through its Save dialog and nothing is added to a video. */
 const HOST = (() => {
   if (window.__clipcutHost) return window.__clipcutHost;
-  try { return window.parent !== window ? window.parent.__clipcutHost || null : null; } catch (_) { return null; }
+  try { if (window.parent !== window && window.parent.__clipcutHost) return window.parent.__clipcutHost; } catch (_) { /* another origin */ }
+  return window.__clipStudioDesktop || null;
 })();
-if (HOST) document.documentElement.classList.add('hosted');
+// a video editor to add renders to (ClipCut), not just an app that saves files
+const EDITOR = !!(HOST && typeof HOST.begin === 'function');
+if (EDITOR) document.documentElement.classList.add('hosted');
 /* Where a library comes from: the CDN, unless the page names a local copy in window.CLIP_STUDIO_LIBS
    (an app that bundles Clip Studio and allows no outside scripts). */
 const lib = (name, cdn) => (window.CLIP_STUDIO_LIBS && window.CLIP_STUDIO_LIBS[name]) || cdn;
@@ -162,7 +167,7 @@ function buildOutputPanel(prefix, out, onChange, actions, { aspects = ['16:9', '
   const host = $(`[data-output="${prefix}"]`);
   outputs[prefix] = { out, onChange, actions, aspects };
   // inside an app, the frame starts the shape of its video
-  if (HOST && aspects.includes(HOST.aspect)) out.aspect = HOST.aspect;
+  if (EDITOR && aspects.includes(HOST.aspect)) out.aspect = HOST.aspect;
   host.innerHTML = `
     <div class="field"><span class="lbl">Frame</span>
       <div class="seg" role="radiogroup" aria-label="Frame shape">
@@ -186,7 +191,7 @@ function buildOutputPanel(prefix, out, onChange, actions, { aspects = ['16:9', '
         <label><input type="radio" name="${prefix}-format" value="mp4"><span>MP4 video</span></label>
         <label><input type="radio" name="${prefix}-format" value="png-seq"><span>PNG frames (.zip)</span></label>
       </div></div>
-    ${HOST ? `<div class="btn-row"><button class="btn add" id="${prefix}-add">Add to video</button></div>` : ''}
+    ${EDITOR ? `<div class="btn-row"><button class="btn add" id="${prefix}-add">Add to video</button></div>` : ''}
     <div class="btn-row">
       <button class="btn rec" id="${prefix}-render">Render</button>
       ${both ? `<button class="btn" id="${prefix}-render-both">Render 16:9 + 9:16</button>` : ''}
@@ -199,13 +204,13 @@ function buildOutputPanel(prefix, out, onChange, actions, { aspects = ['16:9', '
   bindSeg(`${prefix}-fps`, out, 'fps', wrap('fps'));
   bindSeg(`${prefix}-format`, out, 'format', wrap('format'));
   $(`#${prefix}-render`).addEventListener('click', () => actions.render());
-  if (HOST) $(`#${prefix}-add`).addEventListener('click', () => addToVideo(prefix));
+  if (EDITOR) $(`#${prefix}-add`).addEventListener('click', () => addToVideo(prefix));
   if (both) $(`#${prefix}-render-both`).addEventListener('click', () => actions.renderBoth());
   $(`#${prefix}-still`).addEventListener('click', () => actions.still());
 }
 
 /* ---------- presets ---------- */
-const PRESET_TOOLS = ['ul', 'mp', 'sp', 'sz', 'tl', 'nm', 'au', 'lt', 'th'];
+const PRESET_TOOLS = ['ul', 'mp', 'sp', 'sz', 'tl', 'nm', 'au', 'lt', 'cl', 'th'];
 const userPresets = store.get('presets', {});
 for (const k of PRESET_TOOLS) if (!userPresets[k] || typeof userPresets[k] !== 'object') userPresets[k] = {};
 const presetUI = {};
@@ -545,7 +550,7 @@ async function hostSink(W, H, fps, total, audio, name) {
 /* Add to video: the tool's own render, its frames going to the app. Frames keep their transparency. */
 async function addToVideo(prefix) {
   const o = outputs[prefix];
-  if (!o || !HOST || render.busy) return 'busy';
+  if (!o || !EDITOR || render.busy) return 'busy';
   const format = o.out.format;
   o.out.format = 'png-seq';
   render.toHost = { tool: prefix, state: snapshot(prefix), edit: hosted.editing };
@@ -574,7 +579,7 @@ function restore(prefix, saved) {
 const backdropFns = [];
 const photoFns = [];
 const hosted = {
-  active: !!HOST,
+  active: EDITOR,
   editing: null,
   // the app's video at its playhead, an <img>: tools with a preview-only background (Lower Thirds) show
   // the graphic over it; never part of a render
@@ -746,14 +751,17 @@ async function renderBoth(out, refresh, renderOne) {
   if (names.length === 2) {
     $('#render-title').textContent = 'Done: 2 files';
     $('#render-count').textContent = names.join(' + ');
-    $('#render-note').textContent = 'Both saved to Downloads. If your browser asks to allow multiple downloads, allow it, then use Download again for the second file.';
+    $('#render-note').textContent = HOST && typeof HOST.save === 'function'
+      ? 'Both saved where you chose.'
+      : 'Both saved to Downloads. If your browser asks to allow multiple downloads, allow it, then use Download again for the second file.';
   }
 }
 
 async function saveStill(canvas, name) {
   const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
   downloadBlob(blob, name);
-  toast(`Saved ${name}`);
+  // an app's Save dialog says so itself once the file is written
+  if (!(HOST && typeof HOST.save === 'function')) toast(`Saved ${name}`);
 }
 
 window.CS = Object.assign(window.CS || {}, {
