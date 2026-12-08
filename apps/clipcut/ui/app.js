@@ -2199,6 +2199,30 @@ async function removeBackground(id) {
 const VOICE_DEFAULT = { noise: 100, enhance: 100 };
 const voiceOf = c => { const snd = c && (soundOf(c) || c); return (snd && snd.props.voice) || { noise: null, ai: false, enhance: null, tone: 'low' }; };
 const voiceSig = c => { const v = voiceOf(c); return `${v.noise != null}${v.enhance != null}`; };
+/** A file with several sound tracks (OBS: the mix, then each source): which of them play. Its
+ *  further tracks come in off, so the mix and its sources don't double every sound. */
+function trackControls(s, one) {
+  const mine = one.link != null ? S.tl.clips.filter(c => c.link === one.link && c.soundTrack) : one.soundTrack ? [one] : [];
+  if (!mine.length) return;
+  mine.sort((a, b) => a.soundTrack.n - b.soundTrack.n);
+  const box = document.createElement('div');
+  box.className = 'prop wide sound-tracks';
+  box.innerHTML = '<span>Sound tracks</span><div class="tracks-list"></div>';
+  const list = box.querySelector('.tracks-list');
+  for (const c of mine) {
+    const row = document.createElement('label');
+    row.className = 'check';
+    row.title = c.soundTrack.n === 1 && c.soundTrack.of > 1
+      ? 'The file’s first sound track (in OBS recordings, the whole mix)'
+      : 'One of the file’s further sound tracks (in OBS recordings, one source each: they double the sound if the mix plays too)';
+    row.innerHTML = `<input type="checkbox" id="track-on-${c.id}"> Play track ${c.soundTrack.n} of ${c.soundTrack.of}`;
+    const cb = row.querySelector('input');
+    cb.checked = c.on !== false;
+    cb.addEventListener('change', () => edit('set_clip_on', { clip: c.id, on: cb.checked }));
+    list.appendChild(row);
+  }
+  s.appendChild(box);
+}
 function voiceControls(s, one, ids) {
   const v = voiceOf(one);
   const check = (id, label, on, tip) => {
@@ -2935,7 +2959,8 @@ function makeClipEl(c) {
   else if (kind === 'audio') el.innerHTML = '<div class="wave"><canvas></canvas></div><div class="fade in"></div><div class="fade out"></div><span class="label"></span>' + handles;
   else el.innerHTML = '<span class="label"></span>' + handles;
   const name = kind === 'caption' ? c.text.replace(/\n/g, ' ') : kind === 'text' ? (c.props.text && c.props.text.text.split('\n')[0]) || 'Text' : c.name;
-  el.querySelector('.label').textContent = kind === 'caption' ? name : `${c.graphic ? TOOL_NAMES[c.graphic] || 'Graphic' : name} · ${fmtLen(c.end - c.start)}`;
+  el.querySelector('.label').textContent = kind === 'caption' ? name : `${c.graphic ? TOOL_NAMES[c.graphic] || 'Graphic' : name}${c.soundTrack ? ` · track ${c.soundTrack.n} of ${c.soundTrack.of}` : ''}${c.on === false ? ' · off' : ''} · ${fmtLen(c.end - c.start)}`;
+  if (c.on === false) { el.classList.add('off'); el.title = 'Turned off: it stays on the timeline without playing. Select it and tick Play in Sound to hear it.'; }
   if (S.linkage && isLinked(c)) {
     el.classList.add('linked');
     el.title = (el.title ? el.title + ' ' : '') + 'Linked: it moves with the main-track clip under its start, and goes if that footage is deleted.';
@@ -3079,17 +3104,20 @@ const Thumbs = {
   clear() { this.cache.clear(); this.queue = []; mediaThumbs.clear(); mediaSig = ''; },
 };
 const Peaks = {
-  cache: new Map(),       // item → Uint8Array (1/100 s each), or null when there is none
+  cache: new Map(),       // "item:track" → Uint8Array (1/100 s each), or null when there is none
   pending: new Set(),
   clear() { this.cache.clear(); this.pending.clear(); },
-  get(item) {
-    if (this.cache.has(item)) return this.cache.get(item);
-    if (!this.pending.has(item)) {
-      this.pending.add(item);
-      invoke('peaks', { item })
-        .then(buf => { this.cache.set(item, new Uint8Array(buf)); })
-        .catch(() => { this.cache.set(item, null); })
-        .finally(() => { this.pending.delete(item); drawStripsSoon(); });
+  /** Sound clip `snd`'s media's waveform: of the sound track it plays. */
+  of(snd) { return this.get(snd.item, snd.soundTrack ? snd.soundTrack.n - 1 : 0); },
+  get(item, track = 0) {
+    const key = `${item}:${track}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    if (!this.pending.has(key)) {
+      this.pending.add(key);
+      invoke('peaks', { item, track })
+        .then(buf => { this.cache.set(key, new Uint8Array(buf)); })
+        .catch(() => { this.cache.set(key, null); })
+        .finally(() => { this.pending.delete(key); drawStripsSoon(); });
     }
     return undefined;
   },
@@ -3173,7 +3201,8 @@ function playGain(snd) {
 /** How far over full scale (dB) sound clip `snd` goes where it plays, as loud as it will sound;
  *  0 or less when it never does, null before its waveform is read. */
 function overBy(snd) {
-  const peaks = Peaks.get(snd.item);
+  if (snd.on === false) return null;
+  const peaks = Peaks.of(snd);
   if (!peaks) return null;
   let v = 0;
   for (let i = Math.floor(snd.sourceIn * PEAKS_PER_SECOND), n = Math.min(peaks.length, Math.ceil(snd.sourceOut * PEAKS_PER_SECOND)); i < n; i++) if (peaks[i] > v) v = peaks[i];
@@ -3188,7 +3217,7 @@ function drawWave(snd, c, cv, viewL, viewR) {
   if (!part || !snd) return;
   const [a, b, L] = part, ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, b - a, h);
-  const peaks = Peaks.get(snd.item);
+  const peaks = Peaks.of(snd);
   if (!peaks) return;
   // louder or quieter with the clip's and its lane's volume, as it will sound
   const gain = playGain(snd);
@@ -3766,6 +3795,7 @@ function renderProps() {
     s.appendChild(slider('Fade in', ids, 'fadeIn', { min: 0, max: 10, step: 0.1, unit: 's', read: c => (soundOf(c) || c).props.fadeIn }));
     s.appendChild(slider('Fade out', ids, 'fadeOut', { min: 0, max: 10, step: 0.1, unit: 's', read: c => (soundOf(c) || c).props.fadeOut }));
     if (chOf(one)) channelControls(s, one, ids);
+    if (ids.length === 1) trackControls(s, one);
     voiceControls(s, one, ids);
     if (!isMain(one) && !isMainSound(one)) {
       duckingControls(s, ids);

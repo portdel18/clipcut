@@ -334,6 +334,12 @@ pub async fn unlink_sound(clip: u64, app: tauri::State<'_, App>) -> Result<Timel
     edit(&app, move |s| s.unlink_sound(clip)).await
 }
 
+/// Plays a sound clip, or turns it off (a file's further sound tracks come in off).
+#[tauri::command]
+pub async fn set_clip_on(clip: u64, on: bool, app: tauri::State<'_, App>) -> Result<TimelineView, String> {
+    edit(&app, move |s| s.set_clip_on(clip, on)).await
+}
+
 #[tauri::command]
 pub async fn link_sound(clip: u64, app: tauri::State<'_, App>) -> Result<TimelineView, String> {
     edit(&app, move |s| s.link_sound(clip)).await
@@ -401,18 +407,19 @@ pub async fn fonts(app: tauri::State<'_, App>) -> Result<Vec<String>, String> {
     blocking(move || Ok(lock(&studio).fonts())).await
 }
 
-/// A media item's waveform: one byte (0…255, the loudest sample) per 1/100 s. Worked out once per
-/// item, without holding the session.
+/// A media item's waveform (of its sound track `track`, the first without): one byte (0…255, the
+/// loudest sample) per 1/100 s. Worked out once per track, without holding the session.
 #[tauri::command]
-pub async fn peaks(item: u64, app: tauri::State<'_, App>) -> Result<tauri::ipc::Response, String> {
-    if let Some(p) = lock(&app.peaks).get(&item) {
+pub async fn peaks(item: u64, track: Option<usize>, app: tauri::State<'_, App>) -> Result<tauri::ipc::Response, String> {
+    let key = (item, track.unwrap_or(0));
+    if let Some(p) = lock(&app.peaks).get(&key) {
         return Ok(tauri::ipc::Response::new(p.as_ref().clone()));
     }
-    let reader = lock(&app.studio).peaks(item).map_err(|e| e.to_string())?;
+    let reader = lock(&app.studio).peaks(item, key.1).map_err(|e| e.to_string())?;
     let cache = app.peaks.clone();
     blocking(move || {
         let p = std::sync::Arc::new(reader.compute());
-        lock(&cache).insert(item, p.clone());
+        lock(&cache).insert(key, p.clone());
         Ok(tauri::ipc::Response::new(p.as_ref().clone()))
     })
     .await

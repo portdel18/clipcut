@@ -41,7 +41,7 @@ pub(crate) struct App {
     /// reload of the page doesn't add them again).
     pub(crate) startup_files: Mutex<Vec<String>>,
     /// Waveforms already worked out, by media item.
-    pub(crate) peaks: Arc<Mutex<std::collections::HashMap<u64, Arc<Vec<u8>>>>>,
+    pub(crate) peaks: Arc<Mutex<std::collections::HashMap<(u64, usize), Arc<Vec<u8>>>>>,
     /// Graphics from the Graphics tab being rendered.
     pub(crate) graphics: graphics::Jobs,
 }
@@ -670,6 +670,7 @@ fn main() {
             editing::paste_clips,
             editing::extract_audio,
             editing::unlink_sound,
+            editing::set_clip_on,
             editing::set_linkage,
             editing::link_sound,
             editing::load_shortcuts,

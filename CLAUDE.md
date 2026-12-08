@@ -334,6 +334,14 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   don't ripple. `unlink_sound` parts it (it leaves the transcript); `link_sound` joins it back to a
   picture it is in step with. Captions over words that play only on an unlinked lane clip stay on
   it (`lane_sound` in `captions.rs`).
+- Files with several sound tracks (`tracks.rs`: OBS saves the mix on track 1 and each source
+  after it; phones a second track): the engine places one linked sound clip per track on the
+  lanes below the first (`TrackItem::audio_stream`). `room_for_tracks` puts empty lanes in first
+  when those lanes are taken there (they overwrote music before), and `first_track_plays` turns
+  the further tracks' clips off (`enabled`; a mix and its sources together double every sound).
+  `ClipView.on` / `sound_track` show it; the Sound panel's "Play track n of m" is `set_clip_on`
+  (never the engine's `clip.enable`, which flips linked partners too). Waveforms are per track
+  (`peaks(item, track)`, the app's cache keyed by both). New placements of media go through both.
 - Disk is tight here: `rm -rf target/debug/incremental` when a build fails with "no space left".
 - Colour boxes: WebView2's colour pop-up dropper does nothing, so `index.html` loads Clip Studio's
   `graphics/js/dropper.js` (with `data-colour-hex` on `<html>`): every `input[type=color]`, also

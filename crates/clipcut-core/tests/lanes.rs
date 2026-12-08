@@ -274,12 +274,12 @@ fn lanes_mute_and_hide() {
 #[test]
 fn waveforms_follow_the_sound() {
     let Some((s, music, video)) = setup() else { return };
-    let p = s.peaks(music).unwrap().compute();
+    let p = s.peaks(music, 0).unwrap().compute();
     assert!((p.len() as i64 - 300).abs() <= 2, "{} peaks for 3 s", p.len());
     // ffmpeg's sine is an eighth of full scale: 32 of 255
     assert!(p.iter().all(|v| (28..=36).contains(v)), "a steady tone is as loud throughout: {:?}", &p[..10]);
-    assert!(!s.peaks(video).unwrap().compute().is_empty());
-    assert!(s.peaks(999_999).is_err());
+    assert!(!s.peaks(video, 0).unwrap().compute().is_empty());
+    assert!(s.peaks(999_999, 0).is_err());
 }
 
 #[test]

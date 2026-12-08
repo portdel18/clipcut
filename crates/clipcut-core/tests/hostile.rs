@@ -157,7 +157,7 @@ fn hostile_numbers_never_crash_an_edit() {
         let _ = s.insert_item(u64::MAX, usize::MAX);
         let _ = s.add_to_lane(u64::MAX, 0.0);
         let _ = s.start_with_sound(u64::MAX);
-        let _ = s.peaks(u64::MAX);
+        let _ = s.peaks(u64::MAX, usize::MAX);
         let _ = s.mark_beats(u64::MAX);
         let _ = s.toggle_beat(u64::MAX, 0.0);
         let _ = s.graphic_of(u64::MAX);
