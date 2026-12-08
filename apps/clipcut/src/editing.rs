@@ -977,6 +977,13 @@ pub async fn set_fill(clips: Vec<u64>, fill: Option<FillArgs>, merge: Option<Str
     edit(&app, move |s| s.set_fill(&clips, fill.as_ref().map(|f| (f.blur, f.darken, f.zoom, f.rounding)), merge.as_deref())).await
 }
 
+/// Crop, flip and blur on `clips` (their pictures): any of `left`, `top`, `right`, `bottom`,
+/// `flipH`, `flipV` and `blur` in `change`.
+#[tauri::command]
+pub async fn set_framing(clips: Vec<u64>, change: serde_json::Value, merge: Option<String>, app: tauri::State<'_, App>) -> Result<TimelineView, String> {
+    edit(&app, move |s| s.set_framing(&clips, &change, merge.as_deref())).await
+}
+
 #[tauri::command]
 pub async fn pick_colour(seconds: f64, x: f64, y: f64, app: tauri::State<'_, App>) -> Result<String, String> {
     let studio = app.studio.clone();

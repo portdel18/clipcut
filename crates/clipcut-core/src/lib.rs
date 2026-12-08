@@ -22,6 +22,7 @@ mod cutouts;
 mod ducking;
 mod exporting;
 mod fill;
+mod framing;
 mod graphics;
 mod key;
 mod keyframes;

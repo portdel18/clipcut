@@ -4,7 +4,8 @@
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const a = src.indexOf('const nudge = n =>');
-const b = src.indexOf("document.addEventListener('keydown'");
+// the shortcut handler: the first keydown listener after the shortcuts' code (menus have their own before it)
+const b = src.indexOf("document.addEventListener('keydown'", a);
 const keysPage = src.slice(src.indexOf('/** Takes key `k` off action'), src.indexOf("$('#keys-dlg').addEventListener('keydown'"));
 let saved = {};
 const stub = `
