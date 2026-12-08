@@ -61,6 +61,11 @@ pub fn save_shortcuts(keys: serde_json::Value, handle: tauri::AppHandle) -> Resu
     std::fs::write(&f, text).map_err(|e| format!("the shortcuts couldn't be saved in {}: {e}", f.display()))
 }
 
+/// Project `path` is the one open now: it comes back at the next start.
+pub(crate) fn remember_project(handle: &tauri::AppHandle, path: &str) {
+    remember(handle, Some(path));
+}
+
 fn remember(handle: &tauri::AppHandle, path: Option<&str>) {
     let Some(f) = last_project_file(handle) else { return };
     match path {
@@ -96,7 +101,7 @@ pub(crate) fn safe_name(name: &str) -> String {
 }
 
 /// `root/<name>/<name>.fcproj`, or `<name> 2`, `<name> 3`… when that folder is taken.
-fn new_project_path(root: &Path, name: &str) -> PathBuf {
+pub(crate) fn new_project_path(root: &Path, name: &str) -> PathBuf {
     let base = safe_name(name);
     for n in 1..10_000 {
         let folder = if n == 1 { base.clone() } else { format!("{base} {n}") };
@@ -161,7 +166,7 @@ pub async fn add_clips(paths: Vec<String>, seconds: Option<f64>, app: tauri::Sta
                 }
             }
         }
-        Ok(AddResult { timeline: view(&studio), errors })
+        Ok(AddResult { timeline: view(&studio), errors, from_files: false })
     })
     .await
 }
@@ -170,6 +175,9 @@ pub async fn add_clips(paths: Vec<String>, seconds: Option<f64>, app: tauri::Sta
 pub struct AddResult {
     timeline: TimelineView,
     errors: Vec<String>,
+    /// Start-up only: ClipCut was started with files (the home screen isn't shown).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    from_files: bool,
 }
 
 /// A sound-only file into an empty project: the project starts with it on a sound lane.
@@ -446,15 +454,25 @@ pub async fn save_project(handle: tauri::AppHandle, app: tauri::State<'_, App>) 
 /// kept, for a project that already has its file.
 pub fn save_on_close(handle: &tauri::AppHandle) {
     let Some(app) = handle.try_state::<App>() else { return };
-    let mut s = lock(&app.studio);
-    let v = s.timeline();
-    if v.has_sequence && v.project.dirty && v.project.path.is_some() {
-        let _ = s.save();
+    {
+        let mut s = lock(&app.studio);
+        let v = s.timeline();
+        if v.has_sequence && v.project.dirty && v.project.path.is_some() {
+            let _ = s.save();
+        }
     }
+    crate::projects::keep_picture(handle);
 }
 
 #[tauri::command]
 pub async fn new_project(handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Result<TimelineView, String> {
+    // the project being left keeps its picture for the home screen
+    let h = handle.clone();
+    blocking(move || {
+        crate::projects::keep_picture(&h);
+        Ok(())
+    })
+    .await?;
     remember(&handle, None);
     // media ids start again in another project
     lock(&app.peaks).clear();
@@ -477,9 +495,16 @@ pub async fn pick_project(handle: tauri::AppHandle) -> Result<Option<String>, St
 #[tauri::command]
 pub async fn open_project(path: String, handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Result<TimelineView, String> {
     let p = path.clone();
+    let h = handle.clone();
+    blocking(move || {
+        crate::projects::keep_picture(&h);
+        Ok(())
+    })
+    .await?;
     lock(&app.peaks).clear();
     let v = edit(&app, move |s| s.open_project(&p)).await?;
     remember(&handle, Some(&path));
+    crate::projects::note_recent(&handle, &path);
     Ok(v)
 }
 
@@ -511,7 +536,7 @@ pub async fn restore(handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Re
             errors.push(format!("the last project couldn't be opened ({e}); starting a new one"));
             let _ = s.new_project("Untitled");
         }
-        Ok(AddResult { timeline: s.timeline(), errors })
+        Ok(AddResult { timeline: s.timeline(), errors, from_files: !startup.is_empty() })
     })
     .await
 }
@@ -975,6 +1000,13 @@ pub struct FillArgs {
 #[tauri::command]
 pub async fn set_fill(clips: Vec<u64>, fill: Option<FillArgs>, merge: Option<String>, app: tauri::State<'_, App>) -> Result<TimelineView, String> {
     edit(&app, move |s| s.set_fill(&clips, fill.as_ref().map(|f| (f.blur, f.darken, f.zoom, f.rounding)), merge.as_deref())).await
+}
+
+/// Crop, flip and blur on `clips` (their pictures): any of `left`, `top`, `right`, `bottom`,
+/// `flipH`, `flipV` and `blur` in `change`.
+#[tauri::command]
+pub async fn set_framing(clips: Vec<u64>, change: serde_json::Value, merge: Option<String>, app: tauri::State<'_, App>) -> Result<TimelineView, String> {
+    edit(&app, move |s| s.set_framing(&clips, &change, merge.as_deref())).await
 }
 
 #[tauri::command]

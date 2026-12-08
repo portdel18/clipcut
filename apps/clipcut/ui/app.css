@@ -385,6 +385,8 @@ h3.sub { margin: 12px 0 6px; font-size: 11px; font-weight: 600; color: var(--mut
 .proxies .bar > div { height: 100%; width: 0; background: var(--accent); }
 .proxies .hint { margin: 0; }
 .proxies .hint.warn { color: var(--accent); }
+.proxies h3 { margin: 6px 0 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.proxies .checks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .media-card .proxy-tag { position: absolute; left: 6px; top: 6px; padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, .65); color: var(--accent); font-size: 10px; font-weight: 700; pointer-events: none; }
 .media-card .proxy-tag.bad { color: var(--err); }
 /* the transport's menus stay clear of the play button */
@@ -462,7 +464,6 @@ h3.sub { margin: 12px 0 6px; font-size: 11px; font-weight: 600; color: var(--mut
 html.dropping, html.dropping * { cursor: crosshair !important; }
 
 /* Check playback */
-#proxy-check { justify-self: start; }
 .check-body { max-height: 52vh; overflow: auto; }
 .check-body h3 { margin: 12px 0 4px; font-size: 13px; }
 .check-body h3.ok { color: var(--ok); }
@@ -495,3 +496,41 @@ h2.sub { margin-top: 18px; }
 .mk-empty { padding: 4px 2px; }
 .mk-problems li { color: var(--err); font-size: 12px; }
 .mk-chapters-text { width: 100%; box-sizing: border-box; min-height: 90px; background: var(--well); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-family: var(--mono); font-size: 12px; padding: 6px 8px; }
+
+/* right-click menus (ClipCut's own: the web view's never shows) */
+.menu { position: fixed; z-index: 200; min-width: 220px; padding: 4px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, .5); display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; }
+.menu button { display: flex; align-items: center; justify-content: space-between; gap: 18px; height: 28px; padding: 0 10px; border: 0; border-radius: 5px; background: none; color: var(--text); text-align: left; cursor: pointer; font: 13px var(--ui); }
+.menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--panel); color: var(--accent); outline: none; }
+.menu button:disabled { color: var(--faint); cursor: default; }
+.menu kbd { font: 11px var(--mono, monospace); color: var(--muted); }
+.menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+
+/* the top bar's project name: a button for Rename, Save as, All projects */
+button.title { background: none; border: 0; padding: 2px 6px; border-radius: 5px; cursor: pointer; font: inherit; font-weight: 600; }
+button.title:hover { background: var(--panel-2); }
+input.rename { height: 26px; min-width: 160px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--accent); background: var(--well); color: var(--text); font: 600 13px var(--ui); }
+
+/* the projects home screen */
+.home { position: fixed; inset: 0; z-index: 60; display: grid; grid-template-rows: 48px minmax(0, 1fr); background: var(--bg); }
+.home-bar { display: flex; align-items: center; gap: 10px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.home-bar .grow { flex: 1; }
+.home-body { overflow: auto; padding: 24px 32px 40px; }
+.home-body h2 { margin: 28px 0 12px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.home-new { display: grid; grid-template-columns: 44px 1fr; grid-template-rows: auto auto; align-items: center; column-gap: 12px; width: min(520px, 100%); padding: 16px 18px; border-radius: 10px; border: 1px dashed var(--faint); background: var(--panel); color: var(--text); text-align: left; cursor: pointer; }
+.home-new:hover { border-color: var(--accent); }
+.home-new svg { grid-row: span 2; width: 40px; height: 40px; padding: 8px; border-radius: 8px; background: var(--accent); stroke: var(--accent-ink); stroke-width: 2.2; fill: none; }
+.home-new strong { font-size: 15px; }
+.home-new span { color: var(--muted); font-size: 12px; }
+.home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+.home-card { position: relative; border-radius: 10px; overflow: hidden; background: var(--panel); border: 1px solid var(--line); cursor: pointer; outline: none; }
+.home-card:hover, .home-card:focus-visible { border-color: var(--accent); }
+.home-card.open { border-color: var(--faint); }
+.home-card .pic { aspect-ratio: 16 / 9; background: var(--well); display: grid; place-items: center; overflow: hidden; }
+.home-card .pic img { width: 100%; height: 100%; object-fit: contain; }
+.home-card .pic svg { width: 44px; height: 44px; fill: none; stroke: var(--faint); stroke-width: 1.4; }
+.home-card .meta { display: grid; gap: 2px; padding: 8px 10px 10px; }
+.home-card .meta strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-card .meta span { color: var(--muted); font-size: 12px; }
+.home-card .meta input.rename { width: 100%; }
+.home-card .more { position: absolute; right: 6px; top: 6px; width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line); background: rgba(20, 19, 22, .8); color: var(--text); cursor: pointer; opacity: 0; font-size: 16px; line-height: 1; }
+.home-card:hover .more, .home-card:focus-within .more { opacity: 1; }

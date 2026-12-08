@@ -54,6 +54,8 @@ pub struct ClipProps {
     pub key: Option<crate::key::KeyView>,
     /// Picture clips: their own picture behind them, filling the frame, when they have it.
     pub fill: Option<crate::fill::FillView>,
+    /// Video and picture clips: their crop, flips and blur.
+    pub framing: Option<crate::framing::FramingView>,
 }
 
 /// A text clip's words and look (its first text layer).
@@ -172,6 +174,9 @@ pub(crate) fn clip_props_at(s: &filmcraft_engine::Session, q: &Sequence, track: 
     p.colour = crate::colour::colour_of(&i.effects);
     p.key = crate::key::key_of(i);
     p.fill = crate::fill::fill_of(i);
+    if kind != "text" {
+        p.framing = Some(crate::framing::framing_of(i));
+    }
     if kind == "text" {
         let l = effect(i, filmcraft_project::graphic::TEXT_LAYER);
         let style = text(l, "font_style").to_ascii_lowercase();

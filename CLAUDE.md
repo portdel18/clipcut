@@ -247,6 +247,20 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   everything on screen at the video's size from the originals, scrubbed along the timeline); "This
   clip's footage" is `Studio::still_source`'s media frame at the file's own size from
   `Studio::stills` (originals, never proxies). Thumbnails gets either through `CS.hosted.photo`.
+- Crop, flip and blur (`framing.rs`, `framingControls`, `set_framing`): the engine's Crop,
+  Horizontal/Vertical Flip and Gaussian Blur on a picture clip, each on the clip only while it does
+  something (`keep_effect`); opposite crop sides leave at least 5 % between them.
+- Projects home screen (`projects.rs`, `showHome` in `app.js`): shown at start over the restored
+  last project (not when started with files: `AddResult.from_files`) and from Projects. It lists
+  `Documents\ClipCut/*/*.fcproj` plus `recent-projects.json` (projects opened from elsewhere).
+  Pictures and lengths live in the app data folder (`Project pictures`, a hash of the path), made by
+  `keep_picture` when a project is left, closed or the home screen opens; the page fetches them with
+  `project_picture`. Rename changes only the `.fcproj` file's name (its folder holds Graphics,
+  Voiceovers, Cut-outs and Proxies the project points at by path); delete uses the `trash` crate and
+  takes the folder only when it holds nothing but those.
+- Right-click menus (`showMenu` / `clipMenu` in `app.js`): ClipCut's own, on clips, the empty timeline
+  and Media cards. `noWebMenu` turns the web view's menu (Back, Reload, Inspect: Reload throws the
+  interface away) off in ClipCut and in Graphics' frame; text boxes keep the system's menu.
 - Remove a colour's Pick takes the colour from the player, or from a clip's pictures on the
   timeline (`pickColourFromStrip`).
 - Remove background (Thumbnails) runs in the page (Clip Studio's `js/cutout.js`: ONNX Runtime Web,

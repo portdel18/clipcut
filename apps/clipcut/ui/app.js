@@ -455,6 +455,153 @@ async function openProject() {
   if (tl) { resetView(); apply(tl, { fit: true }); }
 }
 
+/* ---------- the projects home screen ----------
+   Every project (Documents\ClipCut and the ones opened from elsewhere), newest first, with a
+   picture of each; it shows at start (unless ClipCut was started with files) and from Projects. */
+const HOME = { urls: [], token: 0 };
+const homeOpen = () => !$('#home').hidden;
+function ago(sec) {
+  if (!sec) return '';
+  const d = Date.now() / 1000 - sec;
+  if (d < 60) return 'Just now';
+  if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
+  if (d < 86400 * 7) return `${Math.floor(d / 86400)} day${d < 86400 * 2 ? '' : 's'} ago`;
+  return new Date(sec * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+async function showHome() {
+  if (S.playing) await pause();
+  await flushSave();
+  $('#home').hidden = false;
+  $('#home-back').hidden = !has();
+  await renderHome();
+}
+function hideHome() {
+  $('#home').hidden = true;
+  closeMenu();
+  HOME.urls.forEach(u => URL.revokeObjectURL(u));
+  HOME.urls = [];
+}
+async function renderHome() {
+  const token = ++HOME.token;
+  let cards = [];
+  try { cards = await invoke('list_projects'); } catch (e) { toast(e, true); }
+  if (token !== HOME.token) return;
+  HOME.urls.forEach(u => URL.revokeObjectURL(u));
+  HOME.urls = [];
+  const grid = $('#home-grid');
+  grid.innerHTML = '';
+  $('#home-empty').hidden = cards.length > 0;
+  for (const c of cards) {
+    const el = document.createElement('div');
+    el.className = 'home-card' + (c.open ? ' open' : '');
+    el.setAttribute('role', 'listitem');
+    el.tabIndex = 0;
+    el.dataset.path = c.path;
+    el.innerHTML = '<div class="pic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/></svg></div><div class="meta"><strong></strong><span></span></div><button class="more" aria-label="More for this project" title="Rename, duplicate, delete">⋯</button>';
+    el.querySelector('strong').textContent = c.name;
+    el.querySelector('.meta span').textContent = [c.open ? 'Open now' : ago(c.modified), c.length ? fmtLen(c.length) : ''].filter(Boolean).join(' · ');
+    if (c.picture) {
+      invoke('project_picture', { path: c.path }).then(bytes => {
+        if (token !== HOME.token) return;
+        const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+        HOME.urls.push(url);
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = url;
+        el.querySelector('.pic').replaceChildren(img);
+      }).catch(() => {});
+    }
+    const menu = e => { e.preventDefault(); e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); showMenu(e.type === 'contextmenu' ? e.clientX : r.left, e.type === 'contextmenu' ? e.clientY : r.bottom + 4, projectMenu(c, el)); };
+    el.querySelector('.more').addEventListener('click', menu);
+    el.addEventListener('contextmenu', menu);
+    el.addEventListener('click', e => { if (!e.target.closest('.more, input')) openFromHome(c); });
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === el) openFromHome(c); });
+    grid.appendChild(el);
+  }
+}
+function projectMenu(c, el) {
+  return [
+    { id: 'open', label: c.open ? 'Back to editing' : 'Open', fn: () => openFromHome(c) },
+    { id: 'rename', label: 'Rename', fn: () => renameInline(el.querySelector('strong'), c.name, name => renameProject(c.path, name)) },
+    { id: 'duplicate', label: 'Duplicate', fn: async () => {
+      try { await invoke('duplicate_project', { path: c.path }); toast(`Made a copy of ${c.name}`); renderHome(); } catch (e) { toast(e, true); }
+    } },
+    { id: 'reveal', label: 'Show in folder', fn: () => invoke('reveal', { path: c.path }).catch(e => toast(e, true)) },
+    '-',
+    { id: 'delete', label: 'Move to the Recycle Bin', disabled: c.open, fn: async () => {
+      try { await invoke('delete_project', { path: c.path }); toast(`${c.name} moved to the Recycle Bin`); renderHome(); } catch (e) { toast(e, true); }
+    } },
+  ];
+}
+async function openFromHome(c) {
+  if (c.open) { hideHome(); return; }
+  const tl = await run('open_project', { path: c.path });
+  if (tl) { resetView(); apply(tl, { fit: true }); hideHome(); }
+}
+/** Turns `el`'s text into a box to type a new name in; Enter keeps it, Esc puts it back. */
+function renameInline(el, current, done) {
+  const box = document.createElement('input');
+  box.type = 'text';
+  box.className = 'rename';
+  box.value = current;
+  box.maxLength = 80;
+  box.setAttribute('aria-label', 'New name');
+  el.replaceWith(box);
+  box.focus(); box.select();
+  let finished = false;
+  const finish = keep => {
+    if (finished) return;
+    finished = true;
+    box.replaceWith(el);
+    const name = box.value.trim();
+    if (keep && name && name !== current) done(name);
+  };
+  box.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Escape') finish(false);
+  });
+  box.addEventListener('blur', () => finish(true));
+  box.addEventListener('click', e => e.stopPropagation());
+}
+async function renameProject(path, name) {
+  try {
+    await invoke('rename_project', { path, name });
+    const tl = await invoke('timeline');
+    S.tl.project = tl.project;
+    renderProject();
+    if (homeOpen()) renderHome();
+  } catch (e) { toast(e, true); }
+}
+/** The project name in the top bar: rename it, Save as, or go to every project. */
+async function projectNameMenu() {
+  if (!has()) { showHome(); return; }
+  const r = $('#project-name').getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [
+    { id: 'rename', label: 'Rename', fn: async () => {
+      // the first save gives it a file to rename
+      if (!S.tl.project.path) await saveNow();
+      if (!S.tl.project.path) return;
+      renameInline($('#project-name'), projectName(), name => renameProject(S.tl.project.path, name));
+    } },
+    { id: 'save-as', label: 'Save as…', keys: 'save-as', fn: () => saveProjectAs() },
+    '-',
+    { id: 'projects', label: 'All projects', keys: 'projects', fn: () => showHome() },
+  ]);
+}
+async function saveProjectAs() {
+  if (!has()) return;
+  await flushSave();
+  try {
+    const p = await invoke('save_project_as');
+    if (p) { S.tl.project = p; renderProject(); toast(`Saved as ${projectName()}`); }
+  } catch (e) { toast(e, true); }
+}
+document.addEventListener('keydown', e => {
+  if (homeOpen() && e.key === 'Escape' && has() && !MENU.el && !typingTarget(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); hideHome(); }
+}, true);
+
 /* ---------- the canvas's shape ---------- */
 const RATIOS = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5] };
 function ratioName(w, h) {
@@ -545,6 +692,12 @@ function renderMedia() {
     add.addEventListener('click', e => { e.stopPropagation(); video ? appendMedia(m.item) : addSoundAtPlayhead(m.item); });
     card.addEventListener('pointerdown', e => { if (!e.target.closest('.add, .still') && e.button === 0) startMediaDrag(m, e); });
     card.addEventListener('dblclick', () => video ? appendMedia(m.item) : addSoundAtPlayhead(m.item));
+    card.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, [video
+        ? { id: 'append', label: 'Add to the end of the main track', fn: () => appendMedia(m.item) }
+        : { id: 'add-sound', label: 'Add at the playhead', fn: () => addSoundAtPlayhead(m.item) }]);
+    });
     if (video) { paintMediaThumb(m, card.querySelector('canvas')); list.appendChild(card); } else sounds.appendChild(card);
   }
   if (!sounds.children.length) sounds.innerHTML = '<p class="hint">No sound imported yet.</p>';
@@ -1563,6 +1716,7 @@ function loadGraphics() {
       const f = $('#graphics-frame');
       f.addEventListener('load', () => {
         try { noPageZoom(graphicsWin()); } catch (_) { /* Graphics zooms as a page, no worse */ }
+        try { noWebMenu(graphicsWin().document); } catch (_) { /* the page's own menu, no worse */ }
         return graphicsWin().CS && graphicsWin().CS.hosted ? resolve() : reject(new Error('Graphics did not load.'));
       }, { once: true });
       f.src = 'graphics/index.html';
@@ -2120,6 +2274,33 @@ function fillControls(s, one, ids) {
 function setFill(ids, change, merge = null) {
   const cur = (clipById(ids[0]) || {}).props?.fill || FILL_DEFAULT;
   return latest('set_fill', { clips: ids, fill: { ...cur, ...change }, merge });
+}
+
+/* Crop, flip and blur (CapCut's Crop, Mirror and Blur): the engine's Crop, Horizontal and Vertical
+   Flip and Gaussian Blur on the clip's own picture, before its position and scale */
+const FRAMING_DEFAULT = { left: 0, top: 0, right: 0, bottom: 0, flipH: false, flipV: false, blur: 0 };
+const framingOf = c => (c && c.props.framing) || FRAMING_DEFAULT;
+function framingControls(s, one, ids) {
+  const read = k => c => framingOf(c)[k];
+  const side = (label, k) => customSlider(label, `crop-${k}`, { min: 0, max: 95, step: 1, unit: '%', dp: 0, read: read(k), send: (v, m) => latest('set_framing', { clips: ids, change: { [k]: v }, merge: m }) });
+  s.appendChild(side('Left', 'left'));
+  s.appendChild(side('Right', 'right'));
+  s.appendChild(side('Top', 'top'));
+  s.appendChild(side('Bottom', 'bottom'));
+  const flips = buttons([
+    ['Flip ↔', 'Mirror the picture left to right', () => edit('set_framing', { clips: ids, change: { flipH: !framingOf(clipById(one.id)).flipH }, merge: null })],
+    ['Flip ↕', 'Turn the picture upside down', () => edit('set_framing', { clips: ids, change: { flipV: !framingOf(clipById(one.id)).flipV }, merge: null })],
+    ['Reset crop', 'Show the whole picture again', () => edit('set_framing', { clips: ids, change: { left: 0, top: 0, right: 0, bottom: 0 }, merge: null })],
+  ]);
+  flips.id = 'framing-flips';
+  [...flips.children].forEach((b, i) => { b.id = ['flip-h', 'flip-v', 'crop-reset'][i]; });
+  controls.push({ el: flips, read: c => framingOf(c), write: (el, f) => {
+    el.children[0].setAttribute('aria-pressed', String(!!f.flipH));
+    el.children[1].setAttribute('aria-pressed', String(!!f.flipV));
+    el.children[2].disabled = !(f.left || f.top || f.right || f.bottom);
+  } });
+  s.appendChild(flips);
+  s.appendChild(customSlider('Blur', 'blur-amount', { min: 0, max: 100, step: 1, unit: '', dp: 0, read: read('blur'), send: (v, m) => latest('set_framing', { clips: ids, change: { blur: v }, merge: m }) }));
 }
 
 /* Remove a colour (green screen): the engine's Ultra Key on picture clips */
@@ -2797,6 +2978,7 @@ function makeClipEl(c) {
     el.appendChild(row);
   }
   el.addEventListener('pointerdown', e => clipPointerDown(c, el, e));
+  el.addEventListener('contextmenu', e => clipContextMenu(c, e));
   return el;
 }
 let extraWidth = 0;   // room a drag past the end needs
@@ -3608,6 +3790,7 @@ function renderProps() {
   if (visual(one) || hasSound(one)) keyframeControls(section('Keyframes'), one);
   trimControls(section('Trim'), one);
   if (pictureClip(one) && one.kind === 'image' && !one.graphic && !one.title && ids.length === 1) cutoutControls(section('Remove background'), one);
+  if (pictureClip(one) && (one.kind === 'video' || one.kind === 'image') && !one.graphic && !one.title) framingControls(section('Crop, flip and blur'), one, ids);
   if (pictureClip(one) && (one.kind === 'video' || one.kind === 'image') && !one.graphic && !one.title) fillControls(section('Background'), one, ids);
   if (pictureClip(one) && (one.kind === 'video' || one.kind === 'image') && !one.graphic && !one.title) keyControls(section('Remove a colour'), one, ids);
   if (pictureClip(one)) adjustControls(box, ids);
@@ -4917,7 +5100,11 @@ wireStill();
 click('#play-btn', toggle);
 click('#export-btn', exportClip);
 click('#new-btn', newProject);
-click('#open-btn', openProject);
+click('#open-btn', showHome);
+click('#project-name', projectNameMenu);
+click('#home-new', async () => { await newProject(); hideHome(); });
+click('#home-open', async () => { await openProject(); if (has()) hideHome(); });
+click('#home-back', hideHome);
 click('#undo-btn', undo);
 click('#redo-btn', redo);
 click('#split-btn', split);
@@ -4958,6 +5145,7 @@ document.addEventListener('change', e => {
 });
 
 $('#ruler').addEventListener('pointerdown', rulerDown);
+content().addEventListener('contextmenu', timelineContextMenu);
 $('#ruler').addEventListener('pointermove', e => {
   const m = !S.dragging && markerAt(e.clientX);
   $('#ruler').style.cursor = m ? 'grab' : '';
@@ -5172,6 +5360,116 @@ async function freezeFrame() {
 }
 const FREEZE_SECONDS = 3;
 
+/* ---------- right-click menus ----------
+   ClipCut's own menus (the web view's Back / Reload / Inspect menu never shows: Reload would throw
+   the interface away mid-edit). Text boxes keep the system's menu for cut, copy, paste and spelling. */
+const MENU = { el: null };
+const typingTarget = t => !!(t && t.closest && t.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, [contenteditable="true"]'));
+function closeMenu() {
+  if (!MENU.el) return;
+  MENU.el.remove();
+  MENU.el = null;
+}
+/** Shows a menu at (x, y): items `{ label, keys?, fn, disabled? }`, `'-'` for a line between groups. */
+function showMenu(x, y, items) {
+  closeMenu();
+  const m = document.createElement('div');
+  m.className = 'menu';
+  m.id = 'context-menu';
+  m.setAttribute('role', 'menu');
+  for (const it of items) {
+    if (it === '-') { const hr = document.createElement('div'); hr.className = 'menu-sep'; m.appendChild(hr); continue; }
+    const b = document.createElement('button');
+    b.setAttribute('role', 'menuitem');
+    b.disabled = !!it.disabled;
+    if (it.id) b.dataset.item = it.id;
+    b.innerHTML = `<span></span><kbd></kbd>`;
+    b.firstChild.textContent = it.label;
+    b.lastChild.textContent = it.keys ? keyText(it.keys) : '';
+    b.addEventListener('click', () => { closeMenu(); it.fn(); });
+    m.appendChild(b);
+  }
+  // drop separators at the ends and doubled ones (items left out)
+  for (const sep of [...m.querySelectorAll('.menu-sep')]) {
+    const prev = sep.previousElementSibling, next = sep.nextElementSibling;
+    if (!prev || !next || next.classList.contains('menu-sep')) sep.remove();
+  }
+  if (!m.children.length) return;
+  document.body.appendChild(m);
+  // kept inside the window
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+  m.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  MENU.el = m;
+  const first = m.querySelector('button:not(:disabled)');
+  if (first) first.focus({ preventScroll: true });
+}
+document.addEventListener('pointerdown', e => { if (MENU.el && !MENU.el.contains(e.target)) closeMenu(); }, true);
+window.addEventListener('blur', closeMenu);
+window.addEventListener('resize', closeMenu);
+document.addEventListener('keydown', e => {
+  if (!MENU.el) return;
+  const items = [...MENU.el.querySelectorAll('button:not(:disabled)')];
+  const at = items.indexOf(document.activeElement);
+  if (e.key === 'Escape') closeMenu();
+  else if (e.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
+  else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length]?.focus();
+  else if (e.key === 'Enter' || e.key === ' ') { if (at >= 0) items[at].click(); }
+  else return;
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+/** No web-view menu anywhere in a document (`doc`: ClipCut's, or Graphics' page in its frame). */
+function noWebMenu(doc) {
+  doc.addEventListener('contextmenu', e => { if (!typingTarget(e.target)) e.preventDefault(); });
+}
+noWebMenu(document);
+
+/** What a right-click on clip `c` offers. */
+function clipMenu(c) {
+  const sel = selectedClips();
+  const one = sel.length === 1 ? sel[0] : null;
+  const under = sel.some(x => x.start <= S.t + 1e-6 && x.end > S.t + 1e-6);
+  const video = one && one.track[0] === 'V' && one.kind === 'video' && !one.props.freeze && one.start <= S.t + 1e-6 && one.end > S.t;
+  const pic = one && (one.track[0] === 'V' ? one : one.link && S.tl.clips.find(v => v.link === one.link && v.track[0] === 'V'));
+  const snd = one && (one.track[0] === 'A' ? one : soundOf(one));
+  const items = [
+    { id: 'split', label: 'Split at the playhead', keys: 'split', fn: () => split(), disabled: !under },
+    { id: 'freeze', label: 'Freeze the frame at the playhead', keys: 'freeze', fn: () => freezeFrame(), disabled: !video },
+    '-',
+    { id: 'copy', label: sel.length > 1 ? `Copy ${sel.length} clips` : 'Copy', keys: 'copy', fn: () => copyClips() },
+    { id: 'paste', label: 'Paste at the playhead', keys: 'paste', fn: () => pasteClips() },
+    { id: 'delete', label: sel.length > 1 ? `Delete ${sel.length} clips` : 'Delete', keys: 'delete', fn: () => deleteSelection() },
+    '-',
+  ];
+  if (one && one.graphic) items.push({ id: 'graphic', label: 'Edit in Graphics', fn: () => openGraphics(one.id) });
+  if (one && !isCap(one) && one.kind !== 'text' && one.kind !== 'image') items.push({ id: 'reverse', label: one.props.reverse ? 'Play forwards again' : 'Reverse', fn: () => edit('set_reverse', { clips: [one.id], on: !one.props.reverse }) });
+  if (pic && snd && one) {
+    if (snd.track === 'A1') items.push({ id: 'extract', label: 'Extract audio', fn: () => make('extract_audio', { clip: one.id }) });
+    else items.push({ id: 'unlink', label: 'Unlink from picture', fn: () => edit('unlink_sound', { clip: one.id }) });
+  } else if (one && one.track[0] === 'A' && one.track !== 'A1' && !one.link && pictureInStep(one)) {
+    items.push({ id: 'link', label: 'Link to picture', fn: () => edit('link_sound', { clip: one.id }) });
+  }
+  if (one && one.kind === 'text' && !one.title) items.push({ id: 'title', label: 'Save as title', fn: () => saveAsTitle(clipById(one.id)) });
+  return items;
+}
+function clipContextMenu(c, e) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (!S.sel.has(c.id)) select([c.id]);
+  showMenu(e.clientX, e.clientY, clipMenu(clipById(c.id) || c));
+}
+/** A right-click on the timeline where there is no clip. */
+function timelineContextMenu(e) {
+  if (!has() || e.target.closest('.clip')) return;
+  e.preventDefault();
+  showMenu(e.clientX, e.clientY, [
+    { id: 'paste', label: 'Paste at the playhead', keys: 'paste', fn: () => pasteClips() },
+    { id: 'marker', label: 'Add a marker at the playhead', keys: 'marker', fn: () => addMarker() },
+    '-',
+    { id: 'select-all', label: 'Select every clip', keys: 'select-all', fn: () => select(visibleClips().map(c => c.id)) },
+  ]);
+}
+
 /* ---------- keyboard shortcuts: every action's keys, which the user can change ---------- */
 // a frame at a time (Shift: 10): the selected cut moves, else the selected lane clips
 const nudge = n => (S.cut != null ? rollCut(S.cut, n) : nudgeSel(n));
@@ -5219,6 +5517,8 @@ const ACTIONS = [
   { group: 'Timeline', id: 'zoom-fit', label: 'Fit the whole video', keys: ['Ctrl+0'], fn: () => fitZoom() },
   { group: 'Project', id: 'new', label: 'New project', keys: ['Ctrl+N'], fn: () => newProject() },
   { group: 'Project', id: 'open', label: 'Open a project', keys: ['Ctrl+O'], fn: () => openProject() },
+  { group: 'Project', id: 'projects', label: 'All projects', keys: ['Ctrl+Shift+O'], fn: () => showHome() },
+  { group: 'Project', id: 'save-as', label: 'Save the project as…', keys: ['Ctrl+Shift+S'], fn: () => saveProjectAs() },
   { group: 'Project', id: 'save', label: 'Save now', keys: ['Ctrl+S'], fn: () => { saveNow(); } },
   { group: 'Project', id: 'import', label: 'Import media', keys: ['Ctrl+I'], fn: () => importClips() },
   { group: 'Project', id: 'export', label: 'Export', keys: ['Ctrl+E'], fn: () => exportClip() },
@@ -5575,6 +5875,8 @@ renderTextStyles();
 invoke('restore').then(r => {
   apply(r.timeline, { fit: true });
   if (r.errors.length) toast(r.errors.join('\n'), true);
+  // the home screen first, with the last project open behind it (not when started with files)
+  if (!r.from_files) showHome();
 }).catch(e => {
   toast(e, true);
   invoke('timeline').then(tl => apply(tl, { fit: true })).catch(() => {});

@@ -11,14 +11,14 @@
   <header class="top">
     <button class="brand" id="about-btn" title="About ClipCut and updates"><img src="logo.png" alt="" width="22" height="22"><span>ClipCut</span></button>
     <div class="project">
-      <span class="title" id="project-name">Untitled</span>
+      <button class="title" id="project-name" title="Rename, Save as…">Untitled</button>
       <span class="save-state" id="save-state" aria-live="polite"></span>
     </div>
     <div class="top-actions">
       <button class="btn update" id="update-btn" hidden title="A newer ClipCut is ready to install">Update</button>
       <button class="tool keys-btn" id="keys-btn" data-tip="Keyboard shortcuts: see and change the keys" data-keys="shortcuts" aria-label="Keyboard shortcuts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M6 14h1M9 14h6M16.5 14h1"/></svg></button>
       <button class="btn" id="new-btn" data-tip="Start a new project" data-keys="new">New</button>
-      <button class="btn" id="open-btn" data-tip="Open a saved project" data-keys="open">Open</button>
+      <button class="btn" id="open-btn" data-tip="All your projects" data-keys="projects">Projects</button>
       <button class="btn primary" id="export-btn" disabled data-tip="Export" data-keys="export">Export</button>
     </div>
   </header>
@@ -53,16 +53,20 @@
       </button>
       <div class="media-list" id="media-list"></div>
       <div class="proxies" id="proxies" hidden>
+        <h3>Smooth playback</h3>
         <div class="proxy-row">
           <button class="btn" id="proxy-make" title="Make small copies of the videos for smooth playback. Exports always use the originals.">Make proxies</button>
           <label class="check" title="Play from the small copies where clips have them (exports always use the originals)"><input type="checkbox" id="proxy-use"> Use for playback</label>
         </div>
-        <button class="btn" id="proxy-check" title="Tests each video on this computer: which part decodes it (graphics card or processor) and why, how fast, and how fast its drive reads it">Check playback</button>
-        <button class="btn" id="colour-check" title="Measures how saturated each video's footage is, as a standard conversion to normal video shows it, and as the player shows it, with a report to copy">Check colour</button>
         <label class="check" title="4K and 60 fps videos get a proxy by themselves when you add them, one at a time, each used as soon as it is made"><input type="checkbox" id="proxy-auto"> Make them by themselves for 4K and 60 fps videos</label>
         <div class="bar" id="proxy-bar" hidden><div></div></div>
         <p class="hint" id="proxy-note"></p>
         <p class="hint warn" id="proxy-hevc" hidden>This computer's graphics card can't play HEVC (H.265) video, which phones record in, so it plays slowly. Install Microsoft's HEVC Video Extensions from the Microsoft Store, then restart ClipCut. The proxies play smoothly meanwhile.</p>
+        <div class="checks" title="Reports to copy when playback or colour don't look right on this computer">
+          <span>Check this computer:</span>
+          <button class="btn small" id="proxy-check" title="Tests each video on this computer: which part decodes it (graphics card or processor) and why, how fast, and how fast its drive reads it">Playback</button>
+          <button class="btn small" id="colour-check" title="Measures how saturated each video's footage is, as a standard conversion to normal video shows it, and as the player shows it, with a report to copy">Colour</button>
+        </div>
       </div>
       <p class="hint">Drag a card onto the main track to put it between clips, or above it to lay it over them as an overlay. Press + to add it at the end.</p>
     </section>
@@ -388,6 +392,20 @@
     <span class="meta" id="graphics-note">Made with Clip Studio. <b>Add to video</b> puts the graphic on a lane at the playhead.</span>
   </header>
   <iframe id="graphics-frame" title="Graphics (Clip Studio)"></iframe>
+</section>
+<section class="home" id="home" aria-label="Projects" hidden>
+  <header class="home-bar">
+    <img src="logo.png" alt="" width="22" height="22"><strong>ClipCut</strong>
+    <span class="grow"></span>
+    <button class="btn" id="home-open" title="Open a project saved somewhere else">Open from elsewhere…</button>
+    <button class="btn" id="home-back" title="Back to the project you were editing (Esc)" hidden>Back to editing</button>
+  </header>
+  <div class="home-body">
+    <button class="home-new" id="home-new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><strong>New project</strong><span>Start with an empty timeline, then import or drop your videos</span></button>
+    <h2>Projects</h2>
+    <div class="home-grid" id="home-grid" role="list"></div>
+    <p class="hint" id="home-empty" hidden>Your projects show here. ClipCut keeps them in Documents\ClipCut.</p>
+  </div>
 </section>
 <script src="cs-shim.js"></script>
 <script src="graphics/js/platforms.js"></script>

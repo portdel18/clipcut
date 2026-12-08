@@ -19,6 +19,7 @@ mod graphics;
 mod markers;
 mod narration;
 mod playback;
+mod projects;
 mod scenes;
 mod updates;
 
@@ -582,6 +583,7 @@ fn main() {
             editing::set_keep_pitch,
             editing::set_key,
             editing::set_fill,
+            editing::set_framing,
             editing::set_voice,
             editing::pick_colour,
             editing::set_look,
@@ -648,6 +650,12 @@ fn main() {
             editing::undo,
             editing::redo,
             editing::save_project,
+            projects::list_projects,
+            projects::rename_project,
+            projects::duplicate_project,
+            projects::delete_project,
+            projects::save_project_as,
+            projects::project_picture,
             editing::new_project,
             editing::pick_project,
             editing::open_project,

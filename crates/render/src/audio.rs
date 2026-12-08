@@ -355,6 +355,7 @@ fn source_ident(info: &filmcraft_media::MediaInfo) -> u64 {
 }
 
 /// `media` identifies the source ([`source_ident`]; 0 for a nested sequence's mix).
+#[allow(clippy::too_many_arguments)]
 fn effected(
     item: &TrackItem,
     src: SourceAudio,
