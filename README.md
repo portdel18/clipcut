@@ -74,7 +74,7 @@ it keeps the voice and takes out hiss, fans, traffic, wind and chatter. **Standa
 steady noise only and changes the voice least. **Strength** sets how far the noise goes down.
 **Enhance voice** makes speech clearer and more even.
 
-**Check colour.** In the Media panel, **Check colour** measures how saturated each video is at three
+**Check colour.** In the Media panel, under **Smooth playback**, **Check this computer: Colour** measures how saturated each video is at three
 moments: the footage as recorded, a standard conversion of it to normal (SDR) video, and the picture
 the player shows, with a report to copy and send.
 
@@ -110,6 +110,13 @@ video file at its own size, without text or captions. In Thumbnails, **Remove ba
 person or object out of the photo (or the inset) with an AI model on this computer: it downloads
 once (178 MB) and nothing is uploaded; a graphics card makes it take seconds, without one it takes up
 to half a minute. **Put background back** undoes it.
+
+**Crop, flip and blur.** Under Properties, a video or picture clip can be cropped from each side,
+flipped left to right or upside down, and blurred. They work on the clip's own picture, so a cropped
+clip can still be moved and scaled, and each goes away when set back to nothing.
+
+**Right-click** a clip for split, freeze, copy, paste, delete, reverse, extract or link its sound, and
+Edit in Graphics; the empty timeline for paste, a marker and select all; a Media card to add it.
 
 **Remove a colour.** Under Properties, a video or picture clip can lose a green screen (or any flat
 colour): tick **Remove a colour**, or press **Pick from the video** and click the colour in the

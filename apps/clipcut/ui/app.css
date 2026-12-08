@@ -385,6 +385,8 @@ h3.sub { margin: 12px 0 6px; font-size: 11px; font-weight: 600; color: var(--mut
 .proxies .bar > div { height: 100%; width: 0; background: var(--accent); }
 .proxies .hint { margin: 0; }
 .proxies .hint.warn { color: var(--accent); }
+.proxies h3 { margin: 6px 0 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.proxies .checks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .media-card .proxy-tag { position: absolute; left: 6px; top: 6px; padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, .65); color: var(--accent); font-size: 10px; font-weight: 700; pointer-events: none; }
 .media-card .proxy-tag.bad { color: var(--err); }
 /* the transport's menus stay clear of the play button */
@@ -462,7 +464,6 @@ h3.sub { margin: 12px 0 6px; font-size: 11px; font-weight: 600; color: var(--mut
 html.dropping, html.dropping * { cursor: crosshair !important; }
 
 /* Check playback */
-#proxy-check { justify-self: start; }
 .check-body { max-height: 52vh; overflow: auto; }
 .check-body h3 { margin: 12px 0 4px; font-size: 13px; }
 .check-body h3.ok { color: var(--ok); }
@@ -495,3 +496,11 @@ h2.sub { margin-top: 18px; }
 .mk-empty { padding: 4px 2px; }
 .mk-problems li { color: var(--err); font-size: 12px; }
 .mk-chapters-text { width: 100%; box-sizing: border-box; min-height: 90px; background: var(--well); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-family: var(--mono); font-size: 12px; padding: 6px 8px; }
+
+/* right-click menus (ClipCut's own: the web view's never shows) */
+.menu { position: fixed; z-index: 200; min-width: 220px; padding: 4px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, .5); display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; }
+.menu button { display: flex; align-items: center; justify-content: space-between; gap: 18px; height: 28px; padding: 0 10px; border: 0; border-radius: 5px; background: none; color: var(--text); text-align: left; cursor: pointer; font: 13px var(--ui); }
+.menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--panel); color: var(--accent); outline: none; }
+.menu button:disabled { color: var(--faint); cursor: default; }
+.menu kbd { font: 11px var(--mono, monospace); color: var(--muted); }
+.menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
