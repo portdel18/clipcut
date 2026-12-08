@@ -16,7 +16,11 @@ mod check;
 mod cutout;
 mod editing;
 mod graphics;
+mod markers;
+mod narration;
 mod playback;
+mod projects;
+mod scenes;
 mod updates;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,7 +41,7 @@ pub(crate) struct App {
     /// reload of the page doesn't add them again).
     pub(crate) startup_files: Mutex<Vec<String>>,
     /// Waveforms already worked out, by media item.
-    pub(crate) peaks: Arc<Mutex<std::collections::HashMap<u64, Arc<Vec<u8>>>>>,
+    pub(crate) peaks: Arc<Mutex<std::collections::HashMap<(u64, usize), Arc<Vec<u8>>>>>,
     /// Graphics from the Graphics tab being rendered.
     pub(crate) graphics: graphics::Jobs,
 }
@@ -52,9 +56,11 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, St
 }
 
 /// The frame at `seconds`, at most `max_width` wide, as 8 bytes of header (width, height: u32
-/// little-endian) followed by RGBA pixels.
+/// little-endian) followed by RGBA pixels. `scrub` while the playhead is dragged: a picture near
+/// `seconds` that is quick to get stands in (the engine's scrubbing hint), and the page asks
+/// again without it when the drag stops.
 #[tauri::command]
-async fn frame(seconds: f64, max_width: u32, quality: Option<String>, app: tauri::State<'_, App>) -> Result<Response, String> {
+async fn frame(seconds: f64, max_width: u32, quality: Option<String>, scrub: Option<bool>, app: tauri::State<'_, App>) -> Result<Response, String> {
     let (studio, player) = (app.studio.clone(), app.player.clone());
     let quality = quality.unwrap_or_else(|| "auto".into());
     let max_width = max_width.clamp(16, 7680);
@@ -63,7 +69,10 @@ async fn frame(seconds: f64, max_width: u32, quality: Option<String>, app: tauri
         let ahead = lock(&player).ahead().filter(|a| a.max_width == max_width && a.quality == quality);
         let f = match ahead.and_then(|a| a.frame(seconds)) {
             Some(f) => f,
-            None => std::sync::Arc::new(lock(&studio).preview_frame(seconds, max_width, &quality).map_err(|e| e.to_string())?),
+            None => std::sync::Arc::new(
+                filmcraft_media::cancel::with_scrub(scrub == Some(true), || lock(&studio).preview_frame(seconds, max_width, &quality))
+                    .map_err(|e| e.to_string())?,
+            ),
         };
         let mut out = Vec::with_capacity(8 + f.rgba.len());
         out.extend_from_slice(&f.w.to_le_bytes());
@@ -105,9 +114,19 @@ fn play(from: f64, max_width: Option<u32>, quality: Option<String>, speed: Optio
     // decoding is one frame at a time, so a few workers are enough: while one decodes, the others
     // finish the frames before (2 or 3, leaving a core for the sound and the window)
     let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(2);
-    let ahead = frames.map(|f| ahead::Ahead::start(f, from, cores.saturating_sub(1).clamp(2, 3), step, max_width, &quality));
+    let ahead = frames.map(|f| ahead::Ahead::start(f, from, cores.saturating_sub(1).clamp(2, 3), step, speed >= ahead::QUICK_FROM, max_width, &quality));
     lock(&app.player).play(feed, from, end, speed, ahead);
     Ok(())
+}
+
+/// Turns the player's drawing on the graphics card on or off (`on`), and says whether it draws
+/// there now: `None` when no graphics card can.
+#[tauri::command]
+fn gpu_drawing(on: Option<bool>) -> Option<bool> {
+    if let Some(on) = on {
+        clipcut_core::set_gpu_drawing(on);
+    }
+    clipcut_core::gpu_usable().then(clipcut_core::gpu_drawing)
 }
 
 #[tauri::command]
@@ -127,6 +146,22 @@ fn decoder_caps() -> Option<String> {
     {
         None
     }
+}
+
+/// Check colour: how saturated each video is as recorded, as a standard SDR conversion shows it
+/// and as the player shows it (`clipcut_core::colour_check`).
+#[tauri::command]
+async fn colour_check(max_width: Option<u32>, handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Result<clipcut_core::ColourReport, String> {
+    let (probes, feed) = {
+        let s = lock(&app.studio);
+        (s.media_probes(8), s.frame_feed(max_width.unwrap_or(960).clamp(16, 7680), "auto").ok())
+    };
+    let version = handle.package_info().version.to_string();
+    blocking(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| clipcut_core::colour_check(&probes, feed.as_ref(), &version)))
+            .map_err(|_| "the colour check failed; please try again".to_string())
+    })
+    .await
 }
 
 /// Check playback: which decoder each video gets and why, its decoding speed and its drive's,
@@ -223,9 +258,23 @@ fn export_choices(app: tauri::State<'_, App>) -> Result<Vec<clipcut_core::Export
     lock(&app.studio).export_choices().map_err(|e| e.to_string())
 }
 
+/// The video formats this computer exports: H.264, and H.265 / AV1 where its graphics card
+/// encodes them. Asking the card the first time can take a moment, so not on the main thread.
 #[tauri::command]
-fn export_as(path: String, choice: String, hardware: Option<bool>, app: tauri::State<'_, App>) -> Result<u64, String> {
-    lock(&app.studio).export_as_with(&path, &choice, hardware.unwrap_or(true)).map_err(|e| e.to_string())
+async fn export_formats() -> Result<Vec<clipcut_core::VideoFormat>, String> {
+    blocking(|| Ok(clipcut_core::video_formats())).await
+}
+
+#[tauri::command]
+fn export_as(
+    path: String,
+    choice: String,
+    hardware: Option<bool>,
+    loudness: Option<bool>,
+    format: Option<String>,
+    app: tauri::State<'_, App>,
+) -> Result<u64, String> {
+    lock(&app.studio).export_in(&path, &choice, hardware.unwrap_or(true), loudness, format.as_deref().unwrap_or("h264")).map_err(|e| e.to_string())
 }
 
 /// Pictures the graphics card's encoder has encoded in this run (read before and after an export:
@@ -319,19 +368,30 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
         self.0.render(project, seq, t, opts, sources)
     }
 
-    fn render_8bit(
+    fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+        self.0.caps()
+    }
+
+    fn render_rgba8(
         &mut self,
         project: &filmcraft_project::Project,
         seq: filmcraft_project::ItemId,
         t: filmcraft_time::Tick,
         opts: filmcraft_render::RenderOptions,
         sources: &dyn filmcraft_render::SourceProvider,
-        nv12: bool,
-    ) -> Option<filmcraft_export::Rendered8> {
-        Some(match self.0.render_8bit(project, seq, t, opts, sources, nv12)? {
-            filmcraft_gpu::Export8::Bytes { data, .. } => filmcraft_export::Rendered8::Bytes(data),
-            filmcraft_gpu::Export8::Image(img) => filmcraft_export::Rendered8::Image(img),
-        })
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        self.0.render_rgba8(project, seq, t, opts, sources)
+    }
+
+    fn render_nv12(
+        &mut self,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        self.0.render_nv12(project, seq, t, opts, sources)
     }
 }
 
@@ -340,9 +400,19 @@ fn register_engine_accelerators() {
     check::keep_log();
     // Hardware video decoding (Media Foundation on Windows), with FilmCraft's decoders behind it
     let _ = filmcraft_platform::register();
-    filmcraft_export::register_frame_renderer(|| {
-        filmcraft_gpu::ExportRenderer::new().map(|r| Box::new(GpuFrameRenderer(r)) as Box<dyn filmcraft_export::FrameRenderer>)
-    });
+    filmcraft_export::register_frame_renderer(gpu_renderer);
+    // the player draws on the graphics card too: the same picture an export makes
+    clipcut_core::set_gpu_renderer(gpu_renderer);
+}
+
+/// A renderer on the graphics card, for exports and the player. One is built at a time: building
+/// one checks its pipelines inside wgpu error scopes, a stack the renderers share on the one
+/// device, so two at once (the player's workers, or an export starting while the player plays)
+/// pop each other's scopes and wgpu panics.
+fn gpu_renderer() -> Option<Box<dyn filmcraft_export::FrameRenderer>> {
+    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    filmcraft_gpu::ExportRenderer::new().map(|r| Box::new(GpuFrameRenderer(r)) as Box<dyn filmcraft_export::FrameRenderer>)
 }
 
 /// `--self-test <in> <out> <report.json>`: the engine path of the packaged app, without a window.
@@ -407,7 +477,7 @@ fn export_test(input: &str, output: &str, report: &str, mode: &str) -> i32 {
         let frames0 = filmcraft_export::hw_encode_stats().frames;
         let gpu0 = filmcraft_export::gpu_render_stats();
         let started = std::time::Instant::now();
-        let job = s.export_as_with(output, "social", mode == "hardware").map_err(|e| format!("export: {e}"))?;
+        let job = s.export_as_with(output, "social", mode == "hardware", None).map_err(|e| format!("export: {e}"))?;
         loop {
             let st = s.job(job).ok_or("export: the job disappeared")?;
             if st.finished {
@@ -513,12 +583,14 @@ fn main() {
             thumb,
             play,
             pause,
+            gpu_drawing,
             playback,
             seek,
             pick_export_path,
             export,
             export_status,
             export_choices,
+            export_formats,
             export_as,
             hardware_frames,
             export_counters,
@@ -544,9 +616,15 @@ fn main() {
             editing::channel_levels,
             editing::freeze,
             editing::set_reverse,
+            editing::set_ramp,
+            markers::add_marker,
+            markers::edit_marker,
+            markers::delete_marker,
+            markers::chapters,
             editing::set_keep_pitch,
             editing::set_key,
             editing::set_fill,
+            editing::set_framing,
             editing::set_voice,
             editing::pick_colour,
             editing::set_look,
@@ -577,6 +655,7 @@ fn main() {
             editing::make_proxies,
             hevc_hardware,
             playback_check,
+            colour_check,
             pause_job,
             editing::poll_jobs,
             editing::set_proxies,
@@ -612,6 +691,12 @@ fn main() {
             editing::undo,
             editing::redo,
             editing::save_project,
+            projects::list_projects,
+            projects::rename_project,
+            projects::duplicate_project,
+            projects::delete_project,
+            projects::save_project_as,
+            projects::project_picture,
             editing::new_project,
             editing::pick_project,
             editing::open_project,
@@ -626,6 +711,7 @@ fn main() {
             editing::paste_clips,
             editing::extract_audio,
             editing::unlink_sound,
+            editing::set_clip_on,
             editing::set_linkage,
             editing::link_sound,
             editing::load_shortcuts,
@@ -638,6 +724,13 @@ fn main() {
             editing::peaks,
             captioning::speech_models,
             captioning::cancel_captions,
+            narration::voiceover_voices,
+            narration::download_voices,
+            narration::cancel_voices,
+            narration::preview_voiceover,
+            narration::add_voiceover,
+            scenes::split_scenes,
+            scenes::cancel_scenes,
             captioning::replace_words,
             captioning::auto_captions,
             captioning::words,
@@ -650,6 +743,8 @@ fn main() {
             captioning::set_caption_style,
             captioning::set_captions_on,
             captioning::caption_presets,
+            captioning::save_caption_style,
+            captioning::remove_caption_style,
             captioning::pick_captions_path,
             captioning::export_captions
         ])
@@ -663,6 +758,65 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::hevc_listed;
+
+    /// The player's workers build their renderers at once (and an export may start meanwhile):
+    /// wgpu panicked on mismatched error scopes before they were built one at a time.
+    #[test]
+    fn renderers_built_at_once_on_several_threads_dont_panic() {
+        if super::gpu_renderer().is_none() {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        }
+        for _ in 0..3 {
+            std::thread::scope(|sc| {
+                let built: Vec<_> = (0..4).map(|_| sc.spawn(|| super::gpu_renderer().is_some())).collect();
+                for b in built {
+                    assert!(matches!(b.join(), Ok(true)), "a renderer on each thread");
+                }
+            });
+        }
+    }
+
+    /// The player's picture drawn on the graphics card matches the processor's (skipped without
+    /// ffmpeg or a GPU; `FILMCRAFT_GPU_SOFTWARE=1` lets a software one, such as lavapipe, run it).
+    #[test]
+    fn the_player_draws_on_the_graphics_card_as_on_the_processor() {
+        let dir = std::env::temp_dir().join(format!("clipcut-gpu-preview-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let clip = dir.join("clip.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "gradients=size=640x360:rate=30:duration=1:speed=0.02", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            return;
+        }
+        if super::gpu_renderer().is_none() {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        }
+        clipcut_core::set_gpu_renderer(super::gpu_renderer);
+        let mut s = clipcut_core::Studio::new();
+        s.add_clip(clip.to_str().unwrap()).unwrap();
+        let feed = s.frame_feed(640, "full").unwrap();
+        let (g0, _) = clipcut_core::drawn_counts();
+        let gpu = feed.render(15, false).unwrap();
+        let (g1, _) = clipcut_core::drawn_counts();
+        let cpu = feed.render_as_exported(15).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(g1 > g0, "drawn on the graphics card");
+        assert_eq!((gpu.w, gpu.h), (cpu.w, cpu.h));
+        // against an export's picture on the processor, as the export's own GPU-against-CPU check
+        // measures it: the player's 8-bit shortcut on the processor takes the half-size chroma
+        // differently at sharp coloured edges, so the graphics card matches exports, not it
+        let mut d: Vec<u8> = gpu.rgba.iter().zip(&cpu.rgba).map(|(a, b)| a.abs_diff(*b)).collect();
+        d.sort_unstable();
+        let mean = d.iter().map(|&x| f64::from(x)).sum::<f64>() / d.len().max(1) as f64;
+        let p99 = d.get(d.len() * 99 / 100).copied().unwrap_or(0);
+        eprintln!("mean difference {mean:.3}, 99th percentile {p99}");
+        assert!(p99 <= 6 && mean < 1.5, "p99 {p99}, mean {mean:.3}");
+    }
 
     #[test]
     fn hevc_needs_a_decoder_and_the_gpu_profile() {

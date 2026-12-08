@@ -177,9 +177,8 @@ fn lane_sound(q: &Sequence) -> Vec<&TrackItem> {
 
 /// Timeline time at which clip `c` plays media time `m`.
 fn timeline_at(c: &TrackItem, m: Tick) -> Tick {
-    let speed = c.speed.abs().max(1e-6);
-    let d = (m.0 - c.source_in.0) as f64 / speed;
-    Tick(c.start.0.saturating_add(d.round() as i64))
+    // a speed ramp's own timing included
+    Tick(c.start.0.saturating_add(c.time_to_media(m).0))
 }
 
 /// Where the words of `[start, end)` (timeline) are in their media, from the main-track sound
@@ -202,7 +201,7 @@ pub(crate) fn main_words(q: &Sequence, p: &filmcraft_project::Project) -> Vec<Se
     let links = main_links(q);
     let main: std::collections::HashSet<ClipId> =
         q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|i| is_main_sound(q, &links, i)).map(|i| i.id).collect();
-    tx::sequence_words(q, &p.transcripts).into_iter().filter(|w| main.contains(&w.clip)).collect()
+    tx::sequence_words(q, &p.transcripts, |i| p.resolve_media(i).map(|(m, _, _)| m)).into_iter().filter(|w| main.contains(&w.clip)).collect()
 }
 
 /// Transcribes media on any thread (see [`Studio::transcribe_job`]).
@@ -298,6 +297,90 @@ pub fn caption_presets() -> Value {
         {"name": "Top", "style": {"font": "Inter", "size": 54, "color": "#ffffff", "background": true, "backgroundColor": "#1b1b1fd0", "outline": 0, "position": "top"}},
         {"name": "Serif", "style": {"font": "Noto Serif", "size": 58, "color": "#f4f0e6", "background": false, "outline": 3, "outlineColor": "#000000", "position": "bottom"}}
     ])
+}
+
+/// The keys a caption look holds (those of [`Studio::set_caption_style`] but `merge`).
+const STYLE_KEYS: [&str; 12] =
+    ["font", "size", "color", "background", "backgroundColor", "backgroundOpacity", "outline", "outlineColor", "position", "align", "margin", "lineSpacing"];
+/// The most caption looks a person keeps, and the most their file may hold.
+const SAVED_MAX: usize = 60;
+const SAVED_FILE_MAX: u64 = 256 * 1024;
+/// The longest name a saved look keeps.
+const NAME_MAX: usize = 40;
+
+/// The person's own caption looks in `file` (`[{name, style}]`, oldest first): none when it is
+/// missing, unreadable or not a list of looks.
+pub fn saved_caption_styles(file: &Path) -> Vec<Value> {
+    let Ok(meta) = std::fs::metadata(file) else { return Vec::new() };
+    if meta.len() > SAVED_FILE_MAX {
+        return Vec::new();
+    }
+    let Some(list) = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return Vec::new() };
+    let Some(list) = list.as_array() else { return Vec::new() };
+    list.iter()
+        .filter_map(|v| {
+            let name = v.get("name")?.as_str()?.trim();
+            let style = look_of(v.get("style")?)?;
+            (!name.is_empty()).then(|| json!({"name": clip_name(name), "style": style}))
+        })
+        .take(SAVED_MAX)
+        .collect()
+}
+
+/// Keeps `style` (the captions' look, as the timeline view gives it) as `name` among the person's
+/// looks in `file`, replacing one of that name. The looks afterwards.
+pub fn save_caption_style(file: &Path, name: &str, style: &Value) -> Result<Vec<Value>> {
+    let name = clip_name(name.trim());
+    if name.is_empty() {
+        return Err(Error::Invalid("type a name for the caption style".into()));
+    }
+    let style = look_of(style).ok_or_else(|| Error::Invalid("there is no caption style to save".into()))?;
+    let mut list = saved_caption_styles(file);
+    list.retain(|v| v.get("name").and_then(Value::as_str) != Some(name.as_str()));
+    if list.len() >= SAVED_MAX {
+        return Err(Error::Invalid(format!("you have {SAVED_MAX} caption styles: remove one to save another")));
+    }
+    list.push(json!({"name": name, "style": style}));
+    write_saved(file, &list)?;
+    Ok(list)
+}
+
+/// Removes the look called `name` from the person's looks in `file`. The looks afterwards.
+pub fn remove_caption_style(file: &Path, name: &str) -> Result<Vec<Value>> {
+    let mut list = saved_caption_styles(file);
+    list.retain(|v| v.get("name").and_then(Value::as_str) != Some(name));
+    write_saved(file, &list)?;
+    Ok(list)
+}
+
+fn write_saved(file: &Path, list: &[Value]) -> Result<()> {
+    let text = serde_json::to_string_pretty(list).map_err(|e| Error::Engine(e.to_string()))?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| Error::Engine(format!("the caption styles couldn't be saved in {}: {e}", dir.display())))?;
+    }
+    std::fs::write(file, text).map_err(|e| Error::Engine(format!("the caption styles couldn't be saved in {}: {e}", file.display())))
+}
+
+/// A look's known keys with values of the right kind, or `None` without any.
+fn look_of(v: &Value) -> Option<Value> {
+    let o = v.as_object()?;
+    let mut out = serde_json::Map::new();
+    for k in STYLE_KEYS {
+        let Some(x) = o.get(k) else { continue };
+        let fits = match k {
+            "background" => x.is_boolean(),
+            "size" | "backgroundOpacity" | "outline" | "margin" | "lineSpacing" => x.as_f64().is_some_and(f64::is_finite),
+            _ => x.as_str().is_some_and(|t| !t.is_empty() && t.len() <= 64),
+        };
+        if fits {
+            out.insert(k.to_string(), x.clone());
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+fn clip_name(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(NAME_MAX).collect()
 }
 
 impl Studio {
@@ -608,12 +691,14 @@ impl Studio {
         let held = self.hold_captions();
         let transitions = self.hold_transitions();
         let lanes = self.hold_lanes();
+        let markers = self.hold_markers();
         self.group_merge(label, merge, |s| {
             let r = f(s)?;
             s.keep_sound_in_step()?;
             if let Some(l) = lanes {
                 s.place_lanes(l)?;
             }
+            s.place_markers(markers)?;
             s.place_transitions(transitions)?;
             if let Some(h) = held {
                 s.place_captions(h)?;
@@ -867,6 +952,34 @@ mod tests {
         assert_eq!(wrap("", two), "");
         assert!(same_words("Hello\nthere", "Hello there"));
         assert!(!same_words("Hello there", "Hello there you"));
+    }
+
+    #[test]
+    fn caption_styles_are_saved_replaced_and_removed() {
+        let dir = std::env::temp_dir().join(format!("clipcut-capstyles-{}", std::process::id()));
+        let file = dir.join("caption-styles.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(saved_caption_styles(&file).is_empty(), "none yet");
+        let look = json!({"font": "Inter", "size": 70.0, "color": "#ff0000", "background": true, "backgroundColor": "#000000", "backgroundOpacity": 40.0, "outline": 3.0, "merge": "x", "junk": 1, "align": 5});
+        let list = save_caption_style(&file, "  Red  ", &look).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["name"], "Red");
+        let st = &list[0]["style"];
+        assert_eq!(st["size"], 70.0);
+        assert!(st.get("merge").is_none() && st.get("junk").is_none() && st.get("align").is_none(), "only a look's keys, of the right kind: {st}");
+        save_caption_style(&file, "Blue", &json!({"color": "#0000ff"})).unwrap();
+        let list = save_caption_style(&file, "Red", &json!({"color": "#aa0000"})).unwrap();
+        let names: Vec<_> = list.iter().map(|v| v["name"].as_str().unwrap_or("")).collect();
+        assert_eq!(names, ["Blue", "Red"], "the same name replaces it");
+        assert_eq!(saved_caption_styles(&file)[1]["style"]["color"], "#aa0000");
+        assert!(save_caption_style(&file, "   ", &look).is_err(), "a name is needed");
+        assert!(save_caption_style(&file, "Empty", &json!({"junk": 1})).is_err(), "a look is needed");
+        assert_eq!(remove_caption_style(&file, "Blue").unwrap().len(), 1);
+        // a broken file reads as none, and saving starts it afresh
+        std::fs::write(&file, b"{not json").unwrap();
+        assert!(saved_caption_styles(&file).is_empty());
+        assert_eq!(save_caption_style(&file, "Again", &look).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

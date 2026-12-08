@@ -24,6 +24,10 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   `js/core.js`, "Inside ClipCut"); frames go to `src/graphics.rs` as raw request bodies, and
   `clipcut-core/src/graphics.rs` imports them as an image sequence.
 - `.github/workflows/clipcut-windows.yml`: tests, the NSIS installer, the self-test, the artifact.
+  Its tests build with the `ci` profile (release's optimisation without its LTO, which every one
+  of ~25 test programs paid for at link time: 2 of the 2.5 hours); the installer stays release.
+  Only main's runs save the build cache (`save-if`) and they are never cancelled, so each PR
+  starts from main's; bump `shared-key` in both workflows when what is built changes.
   `.github/workflows/clipcut-release.yml` publishes a release (tag `v*` or a version typed in
   Actions): code signing and update signing switch on with the repository's secrets and variables
   (`packaging/clipcut/RELEASING.md`). The updater (`src/updates.rs`) is registered only when
@@ -68,10 +72,11 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   (`severalControls`: volume, fades, opacity for all of them at once).
 - Shuttle (J K L): each press steps through `SHUTTLE` (1, 1.25, 1.5, 1.75, 2, 3… 8) via
   `shuttle(rate)`; forward speeds are the real player at that speed (`play(speed)`: the sound is
-  time-stretched with its pitch kept by `clipcut_core::Stretcher`, the clock runs `speed` seconds a
-  second, `ahead.rs` renders every `ceil(speed)`-th frame); backward runs the playhead on the wall
-  clock (`S.rate` < 0) and shows frames silently. Timeline thumbnails are a decode
-  of the same video, so none are fetched while playing (`pumpThumbs`): tiles borrow a cached
+  time-stretched with its pitch kept by `clipcut_core::Stretcher`, our own WSOLA in
+  `clipcut-core/src/wsola.rs`, the clock runs `speed` seconds a second, `ahead.rs` renders
+  every `ceil(speed)`-th frame, quick pictures from 3×); backward runs the playhead on the wall
+  clock (`S.rate` < 0) and shows frames silently. Timeline thumbnails are a decode of the same
+  video, so none are fetched while playing (`pumpThumbs`): tiles borrow a cached
   picture from a wider zoom until it stops.
 - Edits stop playback (the player plays a snapshot of the sequence), except mixer changes:
   `set_mixer` hands the playing `Player` a new feed (`Player::update`) so faders are heard as they
@@ -83,7 +88,10 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   `transitions.rs`). A new edit that moves main-track clips must use `group_follow`.
   The Captions panel's style controls (`buildCapStyle` / `syncCapStyle`) send
   `set_caption_style` keys (`backgroundOpacity` is joined with `backgroundColor` into the
-  engine's `#rrggbbaa`; `merge` makes a dragged slider one undo step). While playing, the
+  engine's `#rrggbbaa`; `merge` makes a dragged slider one undo step). "Save style" keeps the
+  whole look as one of the person's own (`save_caption_style`: `caption-styles.json` in the
+  settings folder, read by `saved_caption_styles`, which takes only known keys of the right kind);
+  `caption_presets` lists them after ClipCut's with `mine`, and their chips have a remove button. While playing, the
   transcript box scrolls itself (`keepWordInView`, never the panel) until the person scrolls it
   (`followWords(false)`; "Follow the playback" or the next play brings it back).
   Whisper models can't be downloaded from this sandbox (Hugging Face is blocked): test with
@@ -94,13 +102,23 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   `hold_animations` / `restore_animations` (as `apply_props` does) so they are rebuilt for it.
 - Beats are clip markers named "Beat" (media time, so they move and trim with the clip), found by
   `filmcraft_audio_dsp::remix::analyze`. Export goes through `export_as` with a choice from
-  `export_choices`; `export(path)` stays for the self-test.
+  `export_choices`; `export(path)` stays for the self-test. "Even out the loudness" (`ExportChoice::
+  loudness` / `loudness_on`, the picker's `#export-loud`, remembered per choice) sends the engine's
+  `loudnessLufs` (`LOUDNESS_LUFS`, −14); `JobStatus::loudness` reads what it measured and did.
 - Titles are the engine's graphics templates (`graphics.template.*`); a clip made from one has a
   template link (`ClipView.title`) and is edited through its controls, never the text keys
   (its first layer may be a shape). The user's own titles live in "Graphics Templates" beside the
   engine's preferences file, so `restore` calls `Studio::set_data_dir` with the app data folder.
 - The player's frames come from `FrameFeed` (`clipcut-core/src/preview.rs`: a project snapshot
-  that renders on any thread at a scale snapped to 1, ½, ¼, ⅛ by `preview_scale`). While playing,
+  that renders on any thread at a scale snapped to 1, ½, ¼, ⅛ by `preview_scale`). It draws on the
+  graphics card with the export's GPU renderer when it can (`set_gpu_renderer`, a pool of up to 4
+  in `gpu_frame`; a frame it can't draw goes to the processor), so the player shows what a GPU
+  export makes: bilinear chroma, where the processor's 8-bit shortcut is nearest-neighbour at
+  sharp colour edges. Media panel's "Draw the player on the graphics card" turns it off
+  (`gpu_drawing`, `clipcut.gpuDrawing`); a renderer that fails or panics turns it off for good
+  (`GPU_FAILED`). Renderers are built one at a time (`gpu_renderer`'s lock): building runs wgpu
+  error scopes, one stack on the shared device, and two at once panicked. Check playback times
+  the drawing on both and counts which drew. While playing,
   `apps/clipcut/src/ahead.rs` renders ahead on 2–3 workers and `frame` serves from it without the
   studio lock. It draws about 30 pictures a second at any speed and frame rate (`render_step`: a
   60 fps video shows every other frame while playing; the sound has every sample). Proxies are the
@@ -131,7 +149,56 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   drawing converted every 4K sample to RGB while shrinking it; draft drawing now shrinks in Y'CbCr
   first (`box_decimated` in `colorman::decode` and `plain_layer`, as the GPU path does) and
   converts each drawn pixel once. HLG conversion to SDR was measured right (exact BT.2100 bars: within 2 %,
-  export = player); a duller look next to the phone is HDR shown as HDR there.
+  export = player); a duller look next to the phone is HDR shown as HDR there. Next to CapCut it looked too saturated: BT.2390 on max(R,G,B) as a ratio
+  keeps bright colours' full saturation, so HDR video (PQ, HLG; not log) loses what per-channel
+  mapping would take from them (`HIGHLIGHT_DESAT`, also written out in `composite.wgsl`). At half
+  (0.4.9) the 0.4.10 colour check still had the player 13 % more saturated than the ITU
+  conversion on the user's footage (bright test footage ×1.36); at 1.0, ×1.03 (mid-tones ×1.00
+  either way). Since FilmCraft 0.21, HLG goes to SDR through the BT.2100 OOTF at the SDR
+  display's gamma (`HlgSdr::Ootf`, upstream's, matching phones and Apple's conversion: no tone
+  map), so `HIGHLIGHT_DESAT` applies to PQ only; the OOTF's gain stays a table (`hlg_gain`, a
+  power per pixel otherwise) for any exponent.
+- The 0.4.10 playback report: one worker in order 12.5–20 pictures a second but the player's three
+  together 3.7–8, with 17 jumps back to a keyframe and no cache hits in two seconds. Timeline
+  thumbnails (and the Media panel's) read the same source as the player, so each one moved the
+  player's decoder and pushed its pictures out of the cache. `Studio::thumbs` now reads every
+  video without a proxy through a source of its own (`ThumbProvider`, kept in
+  `Studio::thumb_sources`); `tests/thumbs.rs` (4K: 47 pictures decoded for 3 when shared, 9 now).
+  Check playback also stops the thumbnails while it measures (`PX.checking` in `pumpThumbs`).
+  The 0.4.11 report: 20–22 of 30 drawn on 4K 60, every frame decoded, read back and converted
+  (~7 ms each) though only every other one is shown. `GopCache` now tells the decoder playback's
+  rhythm (`keep_for`: the step between recent draft requests, in frames; `VideoDecoder::set_keep`,
+  `Keep::wants`) and Media Foundation decodes the others without reading them back (`left_out`,
+  "not read back" in the decoder notes). Any run-up to a picture far into a GOP (a paused frame
+  after a click, a seek, playback starting there) reads back only the last `RUN_UP_KEPT` (15)
+  pictures before it (`run_up_from`, `Keep::from`); a request for one left out starts again
+  (`left_before` in `continues`). An exact request for a sample fed in draft mode starts again
+  (`draft_to`), so a paused frame is the one asked for.
+- Quick pictures (the engine's `cancel::with_scrub`): while the playhead is dragged
+  (`scrubFrom` sets `S.scrubbing`, `frame`'s `scrub`) and in fast-forward from 3×
+  (`ahead::QUICK_FROM`, `Ahead`'s `quick`). `GopCache::scrub_frame` decodes on when the running
+  decoder is within `SCRUB_REACH` (8) samples; else, when it would start again, the latest cached
+  picture at or before the playhead if nearer than the sync sample; else one bounded step towards
+  the playhead (as many samples as fit in `SCRUB_TIME`, 40 ms, at the decoder's measured pace,
+  `State::scrub_steps`, at most 32; only its last pictures read back) whose newest picture stands
+  in, the decoder kept running so the next request moves on. The drag's end asks for the exact
+  frame. Nothing above the decoder caches video frames by time, so a stand-in never outlives the
+  drag. On 1080p60 with 4 s GOPs here (`shuttle_smoothness` in `ahead.rs`, by hand), 4× went from
+  10 to 23 new pictures a second and 8× from 5 to 17.
+- The 0.4.9 report: decode 63 fps but the player drew 2.7 of 30 (0.4.8: 21), not reproduced here
+  (no Media Foundation; drawing on the CPU is as before, ~100 ms a 1080×1920 HLG picture on 4
+  cores). Since then the check's player line also gives one worker in order, the drawing alone,
+  and the decoders' counts meanwhile (`played_words`: by the graphics card, seeks, cache hits,
+  new hardware decoders, fallbacks): read those before changing the player. By hand:
+  `tests/player_speed.rs` and `check::tests::check_a_clip` (`PLAYER_CLIP` / `CHECK_CLIP`).
+- **Check colour** (Media panel, `colour_check.rs`, `#colour-check`): for each video at three
+  moments of its first clip, HSV saturation (mean, 90th percentile) and Y'CbCr chroma of the
+  footage's own signal, of the ITU conversion to SDR BT.709 (no tone mapping: the colorimetric
+  target) and of the player's picture, with the ratios; a report to copy, like Check playback.
+- Keyboard focus: buttons never take focus (`mousedown` is prevented), and a click on one takes it
+  away from a box; sliders, tick boxes, choices and numbers give it back on `change`. Shortcuts are
+  held only while typing (`typingIn`: text and number boxes, notes, dropdowns; a slider keeps its
+  arrow keys).
 - Graphics follow the video: opening Graphics calls `CS.hosted.setBackdrop` with the frame at the
   playhead (`graphic_backdrop`, which leaves out the graphic being changed), and after a Ratio
   change `offerRemake` re-renders graphics in the old shape through `CS.hosted.add` one by one
@@ -149,17 +216,23 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   renderer never takes a software adapter (`FILMCRAFT_GPU_SOFTWARE=1` lets tests use lavapipe:
   `apt-get install mesa-vulkan-drivers`). `filmcraft-gpu` asks wgpu for no backend: the app's
   `Cargo.toml` names them (dx12/vulkan, metal), or nothing renders on the GPU. Frames that need
-  nothing after rendering (`Pipeline::direct`) come back from the GPU as 8-bit (`render_8bit`),
-  as NV12 for an encoder that `takes_nv12` (Media Foundation; `readout.wgsl` matches
-  `rgba_to_nv12`). The Export dialog says where the time went (`export_counters`). Image
+  nothing after rendering (upstream's `Pipeline::rgba8_direct`) come back from the GPU as 8-bit
+  (`render_rgba8`, its exact sRGB LUT), or as NV12 for an encoder that `takes_nv12` (Media
+  Foundation): `FrameRenderer::render_nv12` runs `readout.wgsl` (matches `rgba_to_nv12`) on that
+  resolved picture. The Export dialog says where the time went (`export_counters`). Image
   sequences decode a run of identical files once (`ImageSequenceSource::recent`), so a graphic
   holding still is decoded and uploaded once. They are bound by the one-at-a-time H.264 encoder
   (`export/src/job.rs` stage clocks: `tests/export_speed.rs`, run with `--ignored --nocapture`);
   burnt-in captions are rendered once each (`captions::burn::cached_caption`). On Windows the
-  hardware H.264 encoders are NVENC, then Media Foundation's encoder MFTs (`platform/src/
+  hardware H.264 encoders are AMD AMF, NVENC (AMF steps aside where NVENC is present), then
+  Media Foundation's encoder MFTs (`platform/src/
   media_foundation/encode.rs` and `export.rs`: Intel Quick Sync, AMD...); `FILMCRAFT_MF_SOFTWARE_ENCODER=1`
   lets Microsoft's software MFT stand in (Windows CI's `--export-test` step). A hardware encoder
-  failing partway makes the interface export again with `hardware: false`.
+  failing partway makes the interface export again with `hardware: false`. The Export dialog's
+  Video row (`#export-format`, `clipcut.exportFormat`) offers H.265 and AV1 where the card encodes
+  them (`video_formats`: the engine's format probes; AMF has no AV1 yet), at a share of H.264's
+  bitrate (`VideoFormat::share`, the sizes follow); `export_in` takes it, and without `hardware`
+  exports H.264, the only format with a software encoder.
 - Keyframes: a diamond on the timeline singles one out (`S.kf`); Delete and dragging go to
   `Studio::delete_keyframes` / `move_keyframes` (every property keyed at that time, the sound's
   volume too). A main clip's own fades are one-sided transitions on its A1 sound (`fade_alone`), and
@@ -171,18 +244,53 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   (`Studio::set_hold`). Ducked music's volume gets none.
 - Two-mic sides (`channels.rs`) are the engine's Channel Mixer (`channel_mixer_a`) on the sound clip;
   `channel_levels` measures the sides without it. Keep pitch (`timing.rs`) is the sound clip's
-  `TrackItem::maintain_pitch`: the engine time-stretches it (WSOLA, `audio-dsp/src/stretch.rs`,
-  read in `render/src/audio.rs` `stretched`, whose chain of frame shifts carries on block to block),
-  never resampling, so voices stay clean. Reversed clips still get the engine's Pitch Shifter,
+  `TrackItem::maintain_pitch`: the engine time-stretches it (upstream's WSOLA since 0.21:
+  `audio-dsp/src/stretch.rs`, read by `render/src/stretch.rs`, each reader continuing its own
+  chain of grains), never resampling, so voices stay clean. Reversed clips still get the engine's Pitch Shifter,
   chained per octave. `fit_pitch` sets either after every speed or reverse change (a new speed edit
   must call it), and `open_project` turns 0.4's Pitch Shifters into the flag (`migrate_pitch`); a
   clip marker "ClipCut pitch" turns it off. Freeze is the engine's
   Insert Frame Hold Segment after a razor of the clip and its sound, then `pack_main`. Remove a
   colour (`key.rs`) is Ultra Key; `pick_colour` renders the frame without keys.
+- Split at scene changes (`scenes.rs`, `#scenes-prop` beside Freeze, app `scenes.rs`): the engine's
+  scene detector (`filmcraft_render::scene`) over the clip's frames, read off the studio lock from a
+  source of its own at 256 px, draft (`SceneScan::run`, `scene-progress` events, `cancel_scenes`);
+  then `split_at_scenes` razors the clip at each change through `group_follow` (one undo step), not
+  the engine's `clip.sceneEditDetection`, whose plain razor skips captions and linkage.
+- Speed curves (CapCut's curve speed; `ramps.rs`, `rampControls` in the Speed section): the engine's
+  Time Remapping Speed keyframed at media times on the picture and its sound (a sound clip gets a
+  `time_remap` instance of its own). The engine follows it (`crates/project/src/ramp.rs`): with
+  one, `source_time_at` / `source_out` integrate 1 / speed over a grid fixed in media time (so
+  splits carry on exactly), razor and head trims hand the media over through `media_after_start`,
+  and the sound is read sample by sample at the moving speed (`audio.rs` `ramped`, pitch follows).
+  `set_ramp` keeps the clip's footage: `clip.speedDuration` gives it the ramp's length (main track
+  rippled), then the keyframes go on at speed 1. Any one-speed or Reverse edit calls `drop_ramps`
+  first. Code that maps media time to timeline uses `TrackItem::time_to_media`, never `/ speed`.
+- Markers with notes (`markers.rs`, the Markers tab `#panel-markers`, `#marker-btn`, `M`, app
+  `markers.rs`): the engine's sequence markers (`custom_color`, `comment` = notes), edited straight
+  through `edit_sequence`, one undo step each (notes typing merges). `group_follow` holds them
+  (`hold_markers`: the main clip and media moment under each) and puts them back over that footage
+  (`place_markers`, the linkage rules); a marker whose footage is gone stays put. Marker commands
+  don't stop playback, and the interface applies them while playing without redrawing the player
+  (`applyMarkers`). `chapters` makes YouTube chapters from named markers with YouTube's rules.
 - Stills: by default of the whole video (`still_png` / `save_still` with no item: `Studio::still_feed`,
   everything on screen at the video's size from the originals, scrubbed along the timeline); "This
   clip's footage" is `Studio::still_source`'s media frame at the file's own size from
   `Studio::stills` (originals, never proxies). Thumbnails gets either through `CS.hosted.photo`.
+- Crop, flip and blur (`framing.rs`, `framingControls`, `set_framing`): the engine's Crop,
+  Horizontal/Vertical Flip and Gaussian Blur on a picture clip, each on the clip only while it does
+  something (`keep_effect`); opposite crop sides leave at least 5 % between them.
+- Projects home screen (`projects.rs`, `showHome` in `app.js`): shown at start over the restored
+  last project (not when started with files: `AddResult.from_files`) and from Projects. It lists
+  `Documents\ClipCut/*/*.fcproj` plus `recent-projects.json` (projects opened from elsewhere).
+  Pictures and lengths live in the app data folder (`Project pictures`, a hash of the path), made by
+  `keep_picture` when a project is left, closed or the home screen opens; the page fetches them with
+  `project_picture`. Rename changes only the `.fcproj` file's name (its folder holds Graphics,
+  Voiceovers, Cut-outs and Proxies the project points at by path); delete uses the `trash` crate and
+  takes the folder only when it holds nothing but those.
+- Right-click menus (`showMenu` / `clipMenu` in `app.js`): ClipCut's own, on clips, the empty timeline
+  and Media cards. `noWebMenu` turns the web view's menu (Back, Reload, Inspect: Reload throws the
+  interface away) off in ClipCut and in Graphics' frame; text boxes keep the system's menu.
 - Remove a colour's Pick takes the colour from the player, or from a clip's pictures on the
   timeline (`pickColourFromStrip`).
 - Remove background (Thumbnails) runs in the page (Clip Studio's `js/cutout.js`: ONNX Runtime Web,
@@ -223,6 +331,12 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   interpolate, so `playback.rs` keeps that overlap itself (`Held`) and asks the mix only for new
   samples: overlapping reads once made AI noise reduction mix at 0.2× real time and slowed the
   whole player.
+- Voiceover (`narration.rs`, the Audio tab's `#vo-*`, app `narration.rs`): the engine's text to speech
+  (`filmcraft_tts`, with its `kokoro` feature) called from clipcut-core, not the engine's `tts.create`
+  (which places clips without ClipCut's lanes and keeps voices in the engine's own data folder).
+  Natural voices download into ClipCut's models folder (`download_voices`, `voice-progress`,
+  `cancel_voices`); `speak` runs off the studio; the WAV goes to `Voiceovers` beside the project
+  (`voiceover_dir`) and onto a sound lane through `add_to_lane`.
 - Waveforms are drawn as loud as they will play (clip and lane volume, `playGain`); past full
   scale their bars get red edges (`--sound-loud`), and the Sound panel says by how much, with
   Lower to fit (`loudHint`, `overBy`).
@@ -250,6 +364,14 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   don't ripple. `unlink_sound` parts it (it leaves the transcript); `link_sound` joins it back to a
   picture it is in step with. Captions over words that play only on an unlinked lane clip stay on
   it (`lane_sound` in `captions.rs`).
+- Files with several sound tracks (`tracks.rs`: OBS saves the mix on track 1 and each source
+  after it; phones a second track): the engine places one linked sound clip per track on the
+  lanes below the first (`TrackItem::audio_stream`). `room_for_tracks` puts empty lanes in first
+  when those lanes are taken there (they overwrote music before), and `first_track_plays` turns
+  the further tracks' clips off (`enabled`; a mix and its sources together double every sound).
+  `ClipView.on` / `sound_track` show it; the Sound panel's "Play track n of m" is `set_clip_on`
+  (never the engine's `clip.enable`, which flips linked partners too). Waveforms are per track
+  (`peaks(item, track)`, the app's cache keyed by both). New placements of media go through both.
 - Disk is tight here: `rm -rf target/debug/incremental` when a build fails with "no space left".
 - Colour boxes: WebView2's colour pop-up dropper does nothing, so `index.html` loads Clip Studio's
   `graphics/js/dropper.js` (with `data-colour-hex` on `<html>`): every `input[type=color]`, also

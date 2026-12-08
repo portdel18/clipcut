@@ -194,6 +194,7 @@ function apply(tl, { fit = false } = {}) {
   renderCaptionsPanel();
   renderTransitionsPanel();
   renderMixer();
+  renderMarkers();
   filtersSoon();
 }
 
@@ -227,7 +228,7 @@ async function show(req) {
     const maxWidth = previewWidth();
     const buf = req.item != null
       ? await invoke('thumb', { item: req.item, seconds: Math.max(0, req.t), maxWidth })
-      : await invoke('frame', { seconds: req.t, maxWidth, quality: req.shuttle && quality() === 'auto' ? 'half' : quality() });
+      : await invoke('frame', { seconds: req.t, maxWidth, quality: req.shuttle && quality() === 'auto' ? 'half' : quality(), scrub: !!req.scrub });
     const img = toImage(buf);
     if (c.width !== img.width || c.height !== img.height) { c.width = img.width; c.height = img.height; }
     c.getContext('2d').putImageData(img, 0, 0);
@@ -240,7 +241,9 @@ async function show(req) {
   }
   drawOverlay();
 }
-const showFrame = t => show({ t });
+/** While the playhead is dragged (`S.scrubbing`) a quick picture near `t` stands in; the drag's
+    end shows the exact one. */
+const showFrame = t => show({ t, scrub: !!(S.scrubbing && S.dragging) });
 
 /* The selected picture's frame in the player, which a drag moves and the wheel scales */
 const visual = c => c && c.props && c.props.x != null;
@@ -454,6 +457,153 @@ async function openProject() {
   if (tl) { resetView(); apply(tl, { fit: true }); }
 }
 
+/* ---------- the projects home screen ----------
+   Every project (Documents\ClipCut and the ones opened from elsewhere), newest first, with a
+   picture of each; it shows at start (unless ClipCut was started with files) and from Projects. */
+const HOME = { urls: [], token: 0 };
+const homeOpen = () => !$('#home').hidden;
+function ago(sec) {
+  if (!sec) return '';
+  const d = Date.now() / 1000 - sec;
+  if (d < 60) return 'Just now';
+  if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
+  if (d < 86400 * 7) return `${Math.floor(d / 86400)} day${d < 86400 * 2 ? '' : 's'} ago`;
+  return new Date(sec * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+async function showHome() {
+  if (S.playing) await pause();
+  await flushSave();
+  $('#home').hidden = false;
+  $('#home-back').hidden = !has();
+  await renderHome();
+}
+function hideHome() {
+  $('#home').hidden = true;
+  closeMenu();
+  HOME.urls.forEach(u => URL.revokeObjectURL(u));
+  HOME.urls = [];
+}
+async function renderHome() {
+  const token = ++HOME.token;
+  let cards = [];
+  try { cards = await invoke('list_projects'); } catch (e) { toast(e, true); }
+  if (token !== HOME.token) return;
+  HOME.urls.forEach(u => URL.revokeObjectURL(u));
+  HOME.urls = [];
+  const grid = $('#home-grid');
+  grid.innerHTML = '';
+  $('#home-empty').hidden = cards.length > 0;
+  for (const c of cards) {
+    const el = document.createElement('div');
+    el.className = 'home-card' + (c.open ? ' open' : '');
+    el.setAttribute('role', 'listitem');
+    el.tabIndex = 0;
+    el.dataset.path = c.path;
+    el.innerHTML = '<div class="pic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/></svg></div><div class="meta"><strong></strong><span></span></div><button class="more" aria-label="More for this project" title="Rename, duplicate, delete">⋯</button>';
+    el.querySelector('strong').textContent = c.name;
+    el.querySelector('.meta span').textContent = [c.open ? 'Open now' : ago(c.modified), c.length ? fmtLen(c.length) : ''].filter(Boolean).join(' · ');
+    if (c.picture) {
+      invoke('project_picture', { path: c.path }).then(bytes => {
+        if (token !== HOME.token) return;
+        const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+        HOME.urls.push(url);
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = url;
+        el.querySelector('.pic').replaceChildren(img);
+      }).catch(() => {});
+    }
+    const menu = e => { e.preventDefault(); e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); showMenu(e.type === 'contextmenu' ? e.clientX : r.left, e.type === 'contextmenu' ? e.clientY : r.bottom + 4, projectMenu(c, el)); };
+    el.querySelector('.more').addEventListener('click', menu);
+    el.addEventListener('contextmenu', menu);
+    el.addEventListener('click', e => { if (!e.target.closest('.more, input')) openFromHome(c); });
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === el) openFromHome(c); });
+    grid.appendChild(el);
+  }
+}
+function projectMenu(c, el) {
+  return [
+    { id: 'open', label: c.open ? 'Back to editing' : 'Open', fn: () => openFromHome(c) },
+    { id: 'rename', label: 'Rename', fn: () => renameInline(el.querySelector('strong'), c.name, name => renameProject(c.path, name)) },
+    { id: 'duplicate', label: 'Duplicate', fn: async () => {
+      try { await invoke('duplicate_project', { path: c.path }); toast(`Made a copy of ${c.name}`); renderHome(); } catch (e) { toast(e, true); }
+    } },
+    { id: 'reveal', label: 'Show in folder', fn: () => invoke('reveal', { path: c.path }).catch(e => toast(e, true)) },
+    '-',
+    { id: 'delete', label: 'Move to the Recycle Bin', disabled: c.open, fn: async () => {
+      try { await invoke('delete_project', { path: c.path }); toast(`${c.name} moved to the Recycle Bin`); renderHome(); } catch (e) { toast(e, true); }
+    } },
+  ];
+}
+async function openFromHome(c) {
+  if (c.open) { hideHome(); return; }
+  const tl = await run('open_project', { path: c.path });
+  if (tl) { resetView(); apply(tl, { fit: true }); hideHome(); }
+}
+/** Turns `el`'s text into a box to type a new name in; Enter keeps it, Esc puts it back. */
+function renameInline(el, current, done) {
+  const box = document.createElement('input');
+  box.type = 'text';
+  box.className = 'rename';
+  box.value = current;
+  box.maxLength = 80;
+  box.setAttribute('aria-label', 'New name');
+  el.replaceWith(box);
+  box.focus(); box.select();
+  let finished = false;
+  const finish = keep => {
+    if (finished) return;
+    finished = true;
+    box.replaceWith(el);
+    const name = box.value.trim();
+    if (keep && name && name !== current) done(name);
+  };
+  box.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Escape') finish(false);
+  });
+  box.addEventListener('blur', () => finish(true));
+  box.addEventListener('click', e => e.stopPropagation());
+}
+async function renameProject(path, name) {
+  try {
+    await invoke('rename_project', { path, name });
+    const tl = await invoke('timeline');
+    S.tl.project = tl.project;
+    renderProject();
+    if (homeOpen()) renderHome();
+  } catch (e) { toast(e, true); }
+}
+/** The project name in the top bar: rename it, Save as, or go to every project. */
+async function projectNameMenu() {
+  if (!has()) { showHome(); return; }
+  const r = $('#project-name').getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [
+    { id: 'rename', label: 'Rename', fn: async () => {
+      // the first save gives it a file to rename
+      if (!S.tl.project.path) await saveNow();
+      if (!S.tl.project.path) return;
+      renameInline($('#project-name'), projectName(), name => renameProject(S.tl.project.path, name));
+    } },
+    { id: 'save-as', label: 'Save as…', keys: 'save-as', fn: () => saveProjectAs() },
+    '-',
+    { id: 'projects', label: 'All projects', keys: 'projects', fn: () => showHome() },
+  ]);
+}
+async function saveProjectAs() {
+  if (!has()) return;
+  await flushSave();
+  try {
+    const p = await invoke('save_project_as');
+    if (p) { S.tl.project = p; renderProject(); toast(`Saved as ${projectName()}`); }
+  } catch (e) { toast(e, true); }
+}
+document.addEventListener('keydown', e => {
+  if (homeOpen() && e.key === 'Escape' && has() && !MENU.el && !typingTarget(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); hideHome(); }
+}, true);
+
 /* ---------- the canvas's shape ---------- */
 const RATIOS = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5] };
 function ratioName(w, h) {
@@ -544,6 +694,12 @@ function renderMedia() {
     add.addEventListener('click', e => { e.stopPropagation(); video ? appendMedia(m.item) : addSoundAtPlayhead(m.item); });
     card.addEventListener('pointerdown', e => { if (!e.target.closest('.add, .still') && e.button === 0) startMediaDrag(m, e); });
     card.addEventListener('dblclick', () => video ? appendMedia(m.item) : addSoundAtPlayhead(m.item));
+    card.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, [video
+        ? { id: 'append', label: 'Add to the end of the main track', fn: () => appendMedia(m.item) }
+        : { id: 'add-sound', label: 'Add at the playhead', fn: () => addSoundAtPlayhead(m.item) }]);
+    });
     if (video) { paintMediaThumb(m, card.querySelector('canvas')); list.appendChild(card); } else sounds.appendChild(card);
   }
   if (!sounds.children.length) sounds.innerHTML = '<p class="hint">No sound imported yet.</p>';
@@ -553,6 +709,21 @@ function renderMedia() {
    used as soon as it is made, unless "Make them by themselves" is off (clipcut.autoProxies). */
 const PX = { busy: false, job: null, item: null, auto: true, tried: new Set(), hevc: undefined, held: false, checking: false };
 try { PX.auto = localStorage.getItem('clipcut.autoProxies') !== 'off'; } catch (_) { /* default */ }
+/* The player draws on the graphics card when it can (as exports do), unless turned off
+   (clipcut.gpuDrawing). `gpu_drawing` answers null when no graphics card can. */
+let gpuDraw = null;
+async function setGpuDrawing(on) {
+  try { gpuDraw = await invoke('gpu_drawing', { on }); } catch (_) { gpuDraw = null; }
+  if (on !== undefined) try { localStorage.setItem('clipcut.gpuDrawing', on ? 'on' : 'off'); } catch (_) { /* remembered for this session */ }
+  $('#gpu-draw-row').hidden = gpuDraw === null;
+  $('#gpu-draw').checked = !!gpuDraw;
+  if (on !== undefined && !S.playing && has()) showFrame(S.t);
+}
+{
+  let off = false;
+  try { off = localStorage.getItem('clipcut.gpuDrawing') === 'off'; } catch (_) { /* default: on */ }
+  setGpuDrawing(off ? false : undefined);
+}
 const mediaName = item => (S.tl.media.find(m => m.item === item) || {}).name || 'the video';
 function renderProxies() {
   const videos = S.tl.media.filter(m => m.kind === 'video');
@@ -651,6 +822,7 @@ async function makeProxies(items, auto = false) {
 async function checkPlayback() {
   const dlg = $('#check-dlg');
   const body = $('#check-body');
+  $('#check-title').textContent = 'Playback check';
   body.innerHTML = '<p class="meta">Testing each video on this computer: a few seconds each…</p>';
   $('#check-copy').disabled = true;
   $('#check-text').value = '';
@@ -660,6 +832,7 @@ async function checkPlayback() {
   let r = null;
   try { r = await invoke('playback_check', { maxWidth: previewWidth() }); } catch (e) { body.innerHTML = ''; const p = document.createElement('p'); p.className = 'meta'; p.textContent = String(e); body.appendChild(p); }
   PX.checking = false;
+  pumpThumbs();
   if (!r) return;
   body.innerHTML = '';
   for (const v of r.videos) {
@@ -672,6 +845,37 @@ async function checkPlayback() {
     body.appendChild(ul);
   }
   if (!r.videos.length) body.innerHTML = '<p class="meta">There are no videos in this project to check.</p>';
+  $('#check-text').value = r.text;
+  $('#check-copy').disabled = false;
+}
+/* Check colour: each video's saturation as recorded, as a standard SDR conversion shows it and
+   as the player shows it (colour_check.rs), with the report to copy. */
+async function checkColour() {
+  const dlg = $('#check-dlg');
+  const body = $('#check-body');
+  $('#check-title').textContent = 'Colour check';
+  body.innerHTML = '<p class="meta">Measuring each video at three moments…</p>';
+  $('#check-copy').disabled = true;
+  $('#check-text').value = '';
+  if (!dlg.open) dlg.showModal();
+  if (S.playing) await pause();
+  let r = null;
+  try { r = await invoke('colour_check', { maxWidth: previewWidth() }); } catch (e) { body.innerHTML = ''; const p = document.createElement('p'); p.className = 'meta'; p.textContent = String(e); body.appendChild(p); }
+  if (!r) return;
+  body.innerHTML = '';
+  for (const v of r.videos) {
+    const h = document.createElement('h3');
+    h.textContent = v.name;
+    body.appendChild(h);
+    const ul = document.createElement('ul');
+    for (const f of v.findings) { const li = document.createElement('li'); li.textContent = f; ul.appendChild(li); }
+    body.appendChild(ul);
+  }
+  if (!r.videos.length) body.innerHTML = '<p class="meta">There are no videos in this project to check.</p>';
+  const pre = document.createElement('pre');
+  pre.className = 'check-pre';
+  pre.textContent = r.text;
+  body.appendChild(pre);
   $('#check-text').value = r.text;
   $('#check-copy').disabled = false;
 }
@@ -743,7 +947,7 @@ async function addText(s) {
   if (r) { const ta = $('#props textarea'); if (ta) { ta.focus(); ta.select(); } }
 }
 function showTab(id) {
-  for (const t of ['media', 'audio', 'text', 'transitions', 'filters', 'mixer', 'captions']) {
+  for (const t of ['media', 'audio', 'text', 'transitions', 'filters', 'mixer', 'captions', 'markers']) {
     $(`#tab-${t}`).setAttribute('aria-selected', String(t === id));
     $(`#panel-${t}`).hidden = t !== id;
   }
@@ -752,7 +956,156 @@ function showTab(id) {
   if (id === 'filters') renderFiltersPanel();
   if (id === 'mixer') { MX.sig = ''; renderMixer(); }
   if (id === 'text') renderTitles();
+  if (id === 'audio' && !VO.voices) loadVoices();
+  if (id === 'markers') { MK.sig = ''; renderMarkers(); }
 }
+
+/* ---------- markers with notes (they don't change the picture: playback keeps going) ---------- */
+const MK = { sel: null, sig: '', drag: null };
+const MARKER_COLOURS = [['#4d9cff', 'Blue'], ['#46c99a', 'Green'], ['#f4c443', 'Yellow'], ['#ff9f43', 'Orange'], ['#ff6b5e', 'Red'], ['#b48cff', 'Purple']];
+function markerRun(cmd, args) {
+  return serial(async () => {
+    try { return await invoke(cmd, args); } catch (e) { toast(e, true); return null; }
+  });
+}
+const markerById = id => ((S.tl && S.tl.markers) || []).find(m => m.id === id);
+/** A timeline back from a marker edit: while playing, only the markers, Undo and the ruler change. */
+function applyMarkers(tl) {
+  if (!S.playing) { apply(tl); return; }
+  for (const k of ['markers', 'canUndo', 'canRedo', 'undoLabel', 'redoLabel', 'project']) S.tl[k] = tl[k];
+  renderTools();
+  drawRuler();
+  renderMarkers();
+  if (tl.project.dirty) saveSoon();
+}
+async function addMarker() {
+  if (!has()) { toast('Add a video first: markers go on its timeline.'); return; }
+  const r = await markerRun('add_marker', { seconds: S.t, name: '', notes: '', colour: null });
+  if (!r) return;
+  MK.sel = r.marker;
+  applyMarkers(r.timeline);
+  showTab('markers');
+  const name = $(`#mk-list [data-id="${r.marker}"] .mk-name`);
+  if (name) name.focus();
+}
+async function editMarker(id, changes, merge = null) {
+  const tl = await markerRun('edit_marker', { id, changes, merge });
+  if (tl) applyMarkers(tl);
+}
+async function deleteMarker(id) {
+  const tl = await markerRun('delete_marker', { id });
+  if (tl) { if (MK.sel === id) MK.sel = null; applyMarkers(tl); }
+}
+function selectMarker(id, { jump = true } = {}) {
+  MK.sel = id;
+  const m = markerById(id);
+  if (m && jump) { seek(m.time); scrollToTime(m.time); }
+  MK.sig = '';
+  renderMarkers();
+  drawRuler();
+}
+/** The Markers tab: every marker with its time, colour, name and notes; the chosen one opens to edit. */
+function renderMarkers() {
+  const list = $('#mk-list');
+  if (!list || $('#panel-markers').hidden) return;
+  const ms = (S.tl && S.tl.markers) || [];
+  const sig = JSON.stringify([ms, MK.sel]);
+  // typing in a marker's boxes is not interrupted by the timeline coming back
+  if (sig === MK.sig || list.contains(document.activeElement) && document.activeElement.matches('input, textarea')) return;
+  MK.sig = sig;
+  list.innerHTML = '';
+  if (!ms.length) { const li = document.createElement('li'); li.className = 'meta mk-empty'; li.textContent = 'No markers yet.'; list.appendChild(li); }
+  for (const m of ms) {
+    const li = document.createElement('li');
+    li.className = 'mk-item' + (m.id === MK.sel ? ' sel' : '');
+    li.dataset.id = m.id;
+    const head = document.createElement('button');
+    head.className = 'mk-head';
+    head.title = 'Go to this marker';
+    head.innerHTML = '<i class="mk-dot"></i><span class="mk-time"></span><span class="mk-title"></span>';
+    head.querySelector('.mk-dot').style.background = m.colour;
+    head.querySelector('.mk-time').textContent = fmt(m.time).replace(/^00:/, '');
+    head.querySelector('.mk-title').textContent = m.name || (m.notes ? m.notes.split('\n')[0] : 'Marker');
+    head.addEventListener('click', () => selectMarker(m.id === MK.sel ? null : m.id, { jump: m.id !== MK.sel }));
+    li.appendChild(head);
+    if (m.id === MK.sel) {
+      const box = document.createElement('div');
+      box.className = 'mk-edit';
+      const name = document.createElement('input');
+      name.className = 'mk-name'; name.id = 'mk-name'; name.placeholder = 'Name (a chapter, a shot…)'; name.value = m.name; name.maxLength = 200;
+      name.setAttribute('aria-label', 'Marker name');
+      const notes = document.createElement('textarea');
+      notes.className = 'mk-notes'; notes.id = 'mk-notes'; notes.placeholder = 'Notes'; notes.value = m.notes; notes.rows = 3;
+      notes.setAttribute('aria-label', 'Marker notes');
+      let typing = 0;
+      const send = (key, el) => { clearTimeout(typing); typing = setTimeout(() => editMarker(m.id, { [key]: el.value }, `marker:${m.id}:${key}`), 300); };
+      name.addEventListener('input', () => send('name', name));
+      notes.addEventListener('input', () => send('notes', notes));
+      for (const el of [name, notes]) {
+        el.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') el.blur(); });
+        el.addEventListener('blur', () => { MK.sig = ''; setTimeout(renderMarkers, 350); });
+      }
+      const sw = document.createElement('div');
+      sw.className = 'mk-colours';
+      for (const [hex, label] of MARKER_COLOURS) {
+        const b = document.createElement('button');
+        b.className = 'mk-swatch'; b.style.background = hex; b.title = label; b.setAttribute('aria-label', label);
+        b.setAttribute('aria-pressed', String(m.colour === hex));
+        b.addEventListener('click', () => editMarker(m.id, { colour: hex }));
+        sw.appendChild(b);
+      }
+      const del = document.createElement('button');
+      del.className = 'btn mk-delete'; del.textContent = 'Delete marker';
+      del.addEventListener('click', () => deleteMarker(m.id));
+      sw.appendChild(del);
+      box.append(name, notes, sw);
+      li.appendChild(box);
+    }
+    list.appendChild(li);
+  }
+}
+async function copyChapters() {
+  if (!has()) return;
+  let c;
+  try { c = await invoke('chapters'); } catch (e) { toast(e, true); return; }
+  const probs = $('#mk-problems');
+  probs.innerHTML = '';
+  for (const p of c.problems) { const li = document.createElement('li'); li.textContent = p; probs.appendChild(li); }
+  const box = $('#mk-chapters-text');
+  box.value = c.text;
+  box.hidden = !c.text;
+  if (!c.text) return;
+  const done = c.problems.length ? 'Copied. YouTube won’t show them as chapters until the points below are fixed.' : 'The chapters are copied: paste them into the video’s description.';
+  try { await navigator.clipboard.writeText(c.text); toast(done); return; } catch (_) { /* below */ }
+  box.select();
+  try { document.execCommand('copy'); toast(done); } catch (_) { toast('Select the chapters and copy them with Ctrl+C.', true); }
+}
+/** The marker flag under a pointer on the ruler, if any. */
+function markerAt(clientX) {
+  const ms = (S.tl && S.tl.markers) || [];
+  let best = null, gap = 7;
+  for (const m of ms) { const d = Math.abs(timeAt(clientX) - m.time) * S.px; if (d <= gap) { gap = d; best = m; } }
+  return best;
+}
+/** On the ruler: a flag is clicked (open it) or dragged (move it); elsewhere it scrubs. */
+function rulerDown(e) {
+  const m = has() && e.button === 0 ? markerAt(e.clientX) : null;
+  if (!m) { scrubFrom(e, false); return; }
+  e.preventDefault();
+  const x0 = e.clientX;
+  MK.drag = { id: m.id, t: m.time, moved: false };
+  follow(e, ev => {
+    if (Math.abs(ev.clientX - x0) > 3) MK.drag.moved = true;
+    if (MK.drag.moved) { MK.drag.t = Math.max(0, Math.min(dur(), snapTo(timeAt(ev.clientX), ev, cuts()))); drawRuler(); }
+  }, () => {
+    const d = MK.drag;
+    MK.drag = null;
+    if (d.moved) editMarker(d.id, { seconds: d.t });
+    else { showTab('markers'); selectMarker(d.id); }
+    drawRuler();
+  }, { scroll: true });
+}
+
 
 /* ---------- captions: auto captions, their look, cleaning up the speech, the transcript ---------- */
 const CAP = { models: null, presets: null, busy: false };
@@ -777,27 +1130,63 @@ async function openCaptionsPanel() {
     try { const l = localStorage.getItem('clipcut.lang'); if (l) $('#cap-lang').value = l; } catch (_) {}
   }
   if (!CAP.presets) {
-    try {
-      CAP.presets = await invoke('caption_presets');
-      const box = $('#cap-styles');
-      for (const p of CAP.presets) {
-        const b = document.createElement('button');
-        b.className = 'text-style cap';
-        b.title = `${p.name} captions`;
-        const st = p.style;
-        b.innerHTML = `<span>${p.name}</span>`;
-        const span = b.querySelector('span');
-        span.style.color = st.color;
-        if (st.background) span.style.background = st.backgroundColor;
-        if (st.outline) span.style.webkitTextStroke = `1px ${st.outlineColor}`;
-        if (st.font === 'Noto Serif') span.style.fontFamily = 'Georgia, serif';
-        b.addEventListener('click', () => edit('set_caption_style', { style: st }));
-        box.appendChild(b);
-      }
-    } catch (e) { /* the presets stay hidden */ }
+    try { CAP.presets = await invoke('caption_presets'); } catch (e) { CAP.presets = []; }
+    renderCapPresets();
   }
   renderCaptionsPanel();
   loadWords();
+}
+/** The looks to pick from: ClipCut's, then the person's own (`mine`, with a remove button). */
+function renderCapPresets() {
+  const box = $('#cap-styles');
+  box.innerHTML = '';
+  for (const p of CAP.presets || []) {
+    const b = document.createElement('button');
+    b.className = 'text-style cap';
+    b.title = p.mine ? `${p.name}: your caption style` : `${p.name} captions`;
+    const st = p.style;
+    const span = document.createElement('span');
+    span.textContent = p.name;
+    span.style.color = st.color || '#ffffff';
+    if (st.background && st.backgroundColor) {
+      const a = st.backgroundOpacity === undefined || st.backgroundColor.length > 7 ? '' : Math.round(clamp(st.backgroundOpacity, 0, 100) * 2.55).toString(16).padStart(2, '0');
+      span.style.background = st.backgroundColor + a;
+    }
+    if (st.outline) span.style.webkitTextStroke = `1px ${st.outlineColor || '#000000'}`;
+    if (st.font) span.style.fontFamily = st.font === 'Noto Serif' ? 'Georgia, serif' : `"${st.font}", sans-serif`;
+    b.appendChild(span);
+    b.addEventListener('click', () => edit('set_caption_style', { style: st }));
+    if (p.mine) {
+      const x = document.createElement('span');
+      x.className = 'remove';
+      x.textContent = '×';
+      x.title = `Remove ${p.name} from your caption styles`;
+      x.addEventListener('click', async e => {
+        e.stopPropagation();
+        let mine;
+        try { mine = await invoke('remove_caption_style', { name: p.name }); } catch (err) { toast(err, true); return; }
+        CAP.presets = CAP.presets.filter(q => !q.mine).concat(mine);
+        renderCapPresets();
+      });
+      b.appendChild(x);
+    }
+    box.appendChild(b);
+  }
+}
+/** Keeps the captions' look as a style of the person's own, named in the box beside the button. */
+async function saveCapStyle() {
+  const st = S.tl && S.tl.captions && S.tl.captions.style;
+  const box = $('#cap-save-name');
+  const name = box.value.trim();
+  if (!st) return;
+  if (!name) { toast('Type a name for the style first.', true); box.focus(); return; }
+  let mine;
+  try { mine = await invoke('save_caption_style', { name, style: st }); } catch (e) { toast(e, true); return; }
+  CAP.presets = (CAP.presets || []).filter(q => !q.mine).concat(mine);
+  renderCapPresets();
+  box.value = '';
+  box.blur();
+  toast(`Saved the caption style “${name}”. It's with the looks in every project.`);
 }
 /* The captions' look, one control per setting (presets above set many at once). Dragged sliders
    send their latest value, one undo step per drag. */
@@ -1380,6 +1769,7 @@ function loadGraphics() {
       const f = $('#graphics-frame');
       f.addEventListener('load', () => {
         try { noPageZoom(graphicsWin()); } catch (_) { /* Graphics zooms as a page, no worse */ }
+        try { noWebMenu(graphicsWin().document); } catch (_) { /* the page's own menu, no worse */ }
         return graphicsWin().CS && graphicsWin().CS.hosted ? resolve() : reject(new Error('Graphics did not load.'));
       }, { once: true });
       f.src = 'graphics/index.html';
@@ -1862,6 +2252,30 @@ async function removeBackground(id) {
 const VOICE_DEFAULT = { noise: 100, enhance: 100 };
 const voiceOf = c => { const snd = c && (soundOf(c) || c); return (snd && snd.props.voice) || { noise: null, ai: false, enhance: null, tone: 'low' }; };
 const voiceSig = c => { const v = voiceOf(c); return `${v.noise != null}${v.enhance != null}`; };
+/** A file with several sound tracks (OBS: the mix, then each source): which of them play. Its
+ *  further tracks come in off, so the mix and its sources don't double every sound. */
+function trackControls(s, one) {
+  const mine = one.link != null ? S.tl.clips.filter(c => c.link === one.link && c.soundTrack) : one.soundTrack ? [one] : [];
+  if (!mine.length) return;
+  mine.sort((a, b) => a.soundTrack.n - b.soundTrack.n);
+  const box = document.createElement('div');
+  box.className = 'prop wide sound-tracks';
+  box.innerHTML = '<span>Sound tracks</span><div class="tracks-list"></div>';
+  const list = box.querySelector('.tracks-list');
+  for (const c of mine) {
+    const row = document.createElement('label');
+    row.className = 'check';
+    row.title = c.soundTrack.n === 1 && c.soundTrack.of > 1
+      ? 'The file’s first sound track (in OBS recordings, the whole mix)'
+      : 'One of the file’s further sound tracks (in OBS recordings, one source each: they double the sound if the mix plays too)';
+    row.innerHTML = `<input type="checkbox" id="track-on-${c.id}"> Play track ${c.soundTrack.n} of ${c.soundTrack.of}`;
+    const cb = row.querySelector('input');
+    cb.checked = c.on !== false;
+    cb.addEventListener('change', () => edit('set_clip_on', { clip: c.id, on: cb.checked }));
+    list.appendChild(row);
+  }
+  s.appendChild(box);
+}
 function voiceControls(s, one, ids) {
   const v = voiceOf(one);
   const check = (id, label, on, tip) => {
@@ -1937,6 +2351,33 @@ function fillControls(s, one, ids) {
 function setFill(ids, change, merge = null) {
   const cur = (clipById(ids[0]) || {}).props?.fill || FILL_DEFAULT;
   return latest('set_fill', { clips: ids, fill: { ...cur, ...change }, merge });
+}
+
+/* Crop, flip and blur (CapCut's Crop, Mirror and Blur): the engine's Crop, Horizontal and Vertical
+   Flip and Gaussian Blur on the clip's own picture, before its position and scale */
+const FRAMING_DEFAULT = { left: 0, top: 0, right: 0, bottom: 0, flipH: false, flipV: false, blur: 0 };
+const framingOf = c => (c && c.props.framing) || FRAMING_DEFAULT;
+function framingControls(s, one, ids) {
+  const read = k => c => framingOf(c)[k];
+  const side = (label, k) => customSlider(label, `crop-${k}`, { min: 0, max: 95, step: 1, unit: '%', dp: 0, read: read(k), send: (v, m) => latest('set_framing', { clips: ids, change: { [k]: v }, merge: m }) });
+  s.appendChild(side('Left', 'left'));
+  s.appendChild(side('Right', 'right'));
+  s.appendChild(side('Top', 'top'));
+  s.appendChild(side('Bottom', 'bottom'));
+  const flips = buttons([
+    ['Flip ↔', 'Mirror the picture left to right', () => edit('set_framing', { clips: ids, change: { flipH: !framingOf(clipById(one.id)).flipH }, merge: null })],
+    ['Flip ↕', 'Turn the picture upside down', () => edit('set_framing', { clips: ids, change: { flipV: !framingOf(clipById(one.id)).flipV }, merge: null })],
+    ['Reset crop', 'Show the whole picture again', () => edit('set_framing', { clips: ids, change: { left: 0, top: 0, right: 0, bottom: 0 }, merge: null })],
+  ]);
+  flips.id = 'framing-flips';
+  [...flips.children].forEach((b, i) => { b.id = ['flip-h', 'flip-v', 'crop-reset'][i]; });
+  controls.push({ el: flips, read: c => framingOf(c), write: (el, f) => {
+    el.children[0].setAttribute('aria-pressed', String(!!f.flipH));
+    el.children[1].setAttribute('aria-pressed', String(!!f.flipV));
+    el.children[2].disabled = !(f.left || f.top || f.right || f.bottom);
+  } });
+  s.appendChild(flips);
+  s.appendChild(customSlider('Blur', 'blur-amount', { min: 0, max: 100, step: 1, unit: '', dp: 0, read: read('blur'), send: (v, m) => latest('set_framing', { clips: ids, change: { blur: v }, merge: m }) }));
 }
 
 /* Remove a colour (green screen): the engine's Ultra Key on picture clips */
@@ -2571,11 +3012,13 @@ function makeClipEl(c) {
   else if (kind === 'audio') el.innerHTML = '<div class="wave"><canvas></canvas></div><div class="fade in"></div><div class="fade out"></div><span class="label"></span>' + handles;
   else el.innerHTML = '<span class="label"></span>' + handles;
   const name = kind === 'caption' ? c.text.replace(/\n/g, ' ') : kind === 'text' ? (c.props.text && c.props.text.text.split('\n')[0]) || 'Text' : c.name;
-  el.querySelector('.label').textContent = kind === 'caption' ? name : `${c.graphic ? TOOL_NAMES[c.graphic] || 'Graphic' : name} · ${fmtLen(c.end - c.start)}`;
+  el.querySelector('.label').textContent = kind === 'caption' ? name : `${c.graphic ? TOOL_NAMES[c.graphic] || 'Graphic' : name}${c.soundTrack ? ` · track ${c.soundTrack.n} of ${c.soundTrack.of}` : ''}${c.on === false ? ' · off' : ''} · ${fmtLen(c.end - c.start)}`;
+  if (c.on === false) { el.classList.add('off'); el.title = 'Turned off: it stays on the timeline without playing. Select it and tick Play in Sound to hear it.'; }
   if (S.linkage && isLinked(c)) {
     el.classList.add('linked');
     el.title = (el.title ? el.title + ' ' : '') + 'Linked: it moves with the main-track clip under its start, and goes if that footage is deleted.';
   }
+  if ((c.props.ramp || []).length && !isCap(c)) { const t = document.createElement('span'); t.className = 'gr-tag ramp-tag'; t.textContent = 'Curve'; el.appendChild(t); }
   if (c.graphic) { const t = document.createElement('span'); t.className = 'gr-tag'; t.textContent = 'Graphic'; el.appendChild(t); el.title = `${name}: made in Graphics. Select it and press Edit in Graphics to change it.`; }
   if (kind === 'caption') el.title = c.text;
   if (kind === 'main') el.querySelector('.snd').classList.toggle('none', !hasSound(c));
@@ -2613,6 +3056,7 @@ function makeClipEl(c) {
     el.appendChild(row);
   }
   el.addEventListener('pointerdown', e => clipPointerDown(c, el, e));
+  el.addEventListener('contextmenu', e => clipContextMenu(c, e));
   return el;
 }
 let extraWidth = 0;   // room a drag past the end needs
@@ -2693,6 +3137,16 @@ function drawRuler() {
       g.fillText(lab, x + 4, 4);
     }
   }
+  // marker flags (the one being dragged where the pointer has it)
+  for (const m of (S.tl && S.tl.markers) || []) {
+    const t = MK.drag && MK.drag.id === m.id ? MK.drag.t : m.time;
+    const x = Math.round(PAD + t * S.px - sc.scrollLeft) + 0.5;
+    if (x < -10 || x > w + 10) continue;
+    const big = m.id === MK.sel;
+    g.fillStyle = m.colour;
+    g.fillRect(x - 0.5, 2, big ? 2 : 1.5, h - 2);
+    g.beginPath(); g.moveTo(x, 2); g.lineTo(x + (big ? 10 : 8), 2); g.lineTo(x + (big ? 7 : 5.5), big ? 7 : 6); g.lineTo(x + (big ? 10 : 8), big ? 12 : 10); g.lineTo(x, big ? 12 : 10); g.closePath(); g.fill();
+  }
 }
 
 /* ---------- filmstrips (media pictures, cached by media and time) and waveforms ---------- */
@@ -2703,17 +3157,20 @@ const Thumbs = {
   clear() { this.cache.clear(); this.queue = []; mediaThumbs.clear(); mediaSig = ''; },
 };
 const Peaks = {
-  cache: new Map(),       // item → Uint8Array (1/100 s each), or null when there is none
+  cache: new Map(),       // "item:track" → Uint8Array (1/100 s each), or null when there is none
   pending: new Set(),
   clear() { this.cache.clear(); this.pending.clear(); },
-  get(item) {
-    if (this.cache.has(item)) return this.cache.get(item);
-    if (!this.pending.has(item)) {
-      this.pending.add(item);
-      invoke('peaks', { item })
-        .then(buf => { this.cache.set(item, new Uint8Array(buf)); })
-        .catch(() => { this.cache.set(item, null); })
-        .finally(() => { this.pending.delete(item); drawStripsSoon(); });
+  /** Sound clip `snd`'s media's waveform: of the sound track it plays. */
+  of(snd) { return this.get(snd.item, snd.soundTrack ? snd.soundTrack.n - 1 : 0); },
+  get(item, track = 0) {
+    const key = `${item}:${track}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    if (!this.pending.has(key)) {
+      this.pending.add(key);
+      invoke('peaks', { item, track })
+        .then(buf => { this.cache.set(key, new Uint8Array(buf)); })
+        .catch(() => { this.cache.set(key, null); })
+        .finally(() => { this.pending.delete(key); drawStripsSoon(); });
     }
     return undefined;
   },
@@ -2797,7 +3254,8 @@ function playGain(snd) {
 /** How far over full scale (dB) sound clip `snd` goes where it plays, as loud as it will sound;
  *  0 or less when it never does, null before its waveform is read. */
 function overBy(snd) {
-  const peaks = Peaks.get(snd.item);
+  if (snd.on === false) return null;
+  const peaks = Peaks.of(snd);
   if (!peaks) return null;
   let v = 0;
   for (let i = Math.floor(snd.sourceIn * PEAKS_PER_SECOND), n = Math.min(peaks.length, Math.ceil(snd.sourceOut * PEAKS_PER_SECOND)); i < n; i++) if (peaks[i] > v) v = peaks[i];
@@ -2812,7 +3270,7 @@ function drawWave(snd, c, cv, viewL, viewR) {
   if (!part || !snd) return;
   const [a, b, L] = part, ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, b - a, h);
-  const peaks = Peaks.get(snd.item);
+  const peaks = Peaks.of(snd);
   if (!peaks) return;
   // louder or quieter with the clip's and its lane's volume, as it will sound
   const gain = playGain(snd);
@@ -2857,8 +3315,8 @@ async function pumpThumbs() {
         for (const k of Thumbs.cache.keys()) { Thumbs.cache.delete(k); if (--n <= 0) break; }
       }
       drawStripsSoon();
-      // the player comes first: the rest wait until it stops
-      if (S.playing) break;
+      // the player comes first: the rest wait until it stops (or the playback check is done)
+      if (S.playing || PX.checking) break;
     }
   } finally {
     Thumbs.running = false;
@@ -2907,6 +3365,7 @@ function renderTools() {
   const cut = has() && cutTargets().length > 0;
   for (const id of ['#split-btn', '#delleft-btn', '#delright-btn']) $(id).disabled = !cut;
   $('#still-btn').disabled = !has();
+  $('#marker-btn').disabled = !has();
   $('#freeze-btn').disabled = !has() || !visibleClips().some(c => c.track[0] === 'V' && c.kind === 'video' && !c.props.freeze && c.start <= S.t + 1e-6 && c.end > S.t);
   $('#delete-btn').disabled = S.sel.size === 0 && !transitionAt(S.cut);
   $('#undo-btn').disabled = !S.tl.canUndo;
@@ -3337,7 +3796,7 @@ function renderProps() {
     return;
   }
   const one = sel.length === 1 ? sel[0] : null;
-  const sig = one ? `${one.id}:${one.kind}:${isCap(one) || isMain(one)}:${!isCap(one) && hasSound(one)}:${keyTimes(one).length > 0}:${pictureClip(one)}:${S.kf && S.kf.clip === one.id ? S.kf.t : ''}:${(chOf(one) || {}).mode || ''}:${!!one.props.key}:${!!one.props.fill}:${voiceSig(one)}:${one.link || ''}:${(soundOf(one) || {}).track || ''}:${!!one.props.freeze}:${one.cutFrom != null}` : `n:${sel.map(c => c.id).join(',')}`;
+  const sig = one ? `${one.id}:${one.kind}:${isCap(one) || isMain(one)}:${!isCap(one) && hasSound(one)}:${keyTimes(one).length > 0}:${pictureClip(one)}:${S.kf && S.kf.clip === one.id ? S.kf.t : ''}:${(chOf(one) || {}).mode || ''}:${!!one.props.key}:${!!one.props.fill}:${voiceSig(one)}:${one.link || ''}:${(soundOf(one) || {}).track || ''}:${!!one.props.freeze}:${one.cutFrom != null}:${!!one.props.reverse}:${(one.props.ramp || []).length > 0}` : `n:${sel.map(c => c.id).join(',')}`;
   $('#props-title').textContent = one ? (one.graphic ? 'Graphic' : one.title ? 'Title' : { text: 'Text', audio: 'Sound', image: 'Picture', caption: 'Caption' }[one.kind] || (isMain(one) ? 'Clip' : 'Overlay')) : sel.length ? `${sel.length} clips` : 'Project';
   if (sig === propsSig) { syncProps(one); return; }
   propsSig = sig;
@@ -3389,6 +3848,7 @@ function renderProps() {
     s.appendChild(slider('Fade in', ids, 'fadeIn', { min: 0, max: 10, step: 0.1, unit: 's', read: c => (soundOf(c) || c).props.fadeIn }));
     s.appendChild(slider('Fade out', ids, 'fadeOut', { min: 0, max: 10, step: 0.1, unit: 's', read: c => (soundOf(c) || c).props.fadeOut }));
     if (chOf(one)) channelControls(s, one, ids);
+    if (ids.length === 1) trackControls(s, one);
     voiceControls(s, one, ids);
     if (!isMain(one) && !isMainSound(one)) {
       duckingControls(s, ids);
@@ -3413,6 +3873,7 @@ function renderProps() {
   if (visual(one) || hasSound(one)) keyframeControls(section('Keyframes'), one);
   trimControls(section('Trim'), one);
   if (pictureClip(one) && one.kind === 'image' && !one.graphic && !one.title && ids.length === 1) cutoutControls(section('Remove background'), one);
+  if (pictureClip(one) && (one.kind === 'video' || one.kind === 'image') && !one.graphic && !one.title) framingControls(section('Crop, flip and blur'), one, ids);
   if (pictureClip(one) && (one.kind === 'video' || one.kind === 'image') && !one.graphic && !one.title) fillControls(section('Background'), one, ids);
   if (pictureClip(one) && (one.kind === 'video' || one.kind === 'image') && !one.graphic && !one.title) keyControls(section('Remove a colour'), one, ids);
   if (pictureClip(one)) adjustControls(box, ids);
@@ -3421,8 +3882,9 @@ function renderProps() {
     const presets = [50, 100, 150, 200, 300];
     const seg = buttons(presets.map(p => [`${p / 100}×`, `Play at ${p}%`, () => queueProps(ids, { speed: p })]));
     s.appendChild(seg);
-    controls.push({ el: seg, read: c => c.props.speed, write: (el, v) => { [...el.children].forEach((b, i) => b.setAttribute('aria-pressed', String(Math.abs(presets[i] - v) < 0.5))); } });
+    controls.push({ el: seg, read: c => (c.props.ramp || []).length ? -1 : c.props.speed, write: (el, v) => { [...el.children].forEach((b, i) => b.setAttribute('aria-pressed', String(Math.abs(presets[i] - v) < 0.5))); } });
     s.appendChild(slider('Speed', ids, 'speed', { min: 10, max: 400, step: 5, unit: '%', read: c => c.props.speed, live: false }));
+    if (ids.length === 1 && !one.props.freeze && !one.props.reverse) rampControls(s, one);
     const rev = buttons([['Reverse', 'Play the clip backwards', () => edit('set_reverse', { clips: ids, on: !clipById(one.id).props.reverse })]]);
     rev.firstChild.id = 'reverse-btn';
     controls.push({ el: rev, read: c => c.props.reverse, write: (el, v) => el.firstChild.setAttribute('aria-pressed', String(!!v)) });
@@ -3433,6 +3895,12 @@ function renderProps() {
       fr.title = `Hold the frame at the playhead for ${FREEZE_SECONDS} seconds`;
       fr.addEventListener('click', () => freezeFrame());
       rev.appendChild(fr);
+      const sc = document.createElement('button');
+      sc.id = 'scenes-prop';
+      sc.textContent = 'Split at scene changes';
+      sc.title = 'Cut this clip wherever a new shot starts (for footage that is already edited)';
+      sc.addEventListener('click', () => splitScenes(one.id));
+      rev.appendChild(sc);
     }
     s.appendChild(rev);
     if (hasSound(one)) {
@@ -3446,6 +3914,119 @@ function renderProps() {
     }
   }
   syncProps(one);
+}
+/** Speed curves (CapCut's curve speed): `[place in the footage 0…1, speed]` points. */
+const RAMPS = [
+  ['Moment', 'Fast, slow motion on the middle, fast again', [[0, 2], [0.35, 2], [0.5, 0.3], [0.65, 2], [1, 2]]],
+  ['Burst', 'Slow, a fast burst in the middle, slow again', [[0, 0.6], [0.4, 0.6], [0.5, 4], [0.6, 0.6], [1, 0.6]]],
+  ['Speed up', 'Starts slow and keeps getting faster', [[0, 0.5], [1, 3]]],
+  ['Slow down', 'Starts fast and slows into slow motion', [[0, 3], [1, 0.4]]],
+  ['Montage', 'Fast and slow by turns', [[0, 1], [0.2, 3], [0.4, 0.5], [0.6, 3], [0.8, 0.5], [1, 1]]],
+  ['Jump', 'Normal speed with a quick jump forward in the middle', [[0, 1], [0.42, 1], [0.5, 6], [0.58, 1], [1, 1]]],
+];
+const RAMP_LO = 0.1, RAMP_HI = 10;
+/** The Speed section's curve: presets, and a graph whose points drag (up is faster, double-click adds or removes one). */
+function rampControls(s, one) {
+  const wrap = document.createElement('div');
+  wrap.className = 'ramp';
+  const head = document.createElement('div');
+  head.className = 'ramp-head';
+  head.innerHTML = '<span>Speed curve</span><span class="ramp-len"></span>';
+  wrap.appendChild(head);
+  const same = (a, b) => a.length === b.length && a.every((p, i) => Math.abs(p[0] - b[i][0]) < 0.005 && Math.abs(p[1] - b[i][1]) < 0.005);
+  const set = points => { if (wrap.contains(document.activeElement)) document.activeElement.blur(); return edit('set_ramp', { clip: one.id, points }); };
+  const chips = buttons([['None', 'Play at one speed all along', () => set([])], ...RAMPS.map(([n, t, p]) => [n, t, () => set(p)]), ['Custom', 'Start from a flat curve and drag its points', () => set([[0, 1], [0.5, 1], [1, 1]])]]);
+  chips.classList.add('ramp-presets');
+  chips.id = 'ramp-presets';
+  wrap.appendChild(chips);
+  const cv = document.createElement('canvas');
+  cv.id = 'ramp-graph';
+  cv.title = 'Drag a point: up plays faster, down slower. Double-click to add a point, or on one to remove it.';
+  wrap.appendChild(cv);
+  s.appendChild(wrap);
+  let pts = [], drag = -1;
+  // speeds are labelled in a margin on the left
+  const W = () => cv.clientWidth || 280, H = 110, PAD = 8, LEFT = 34;
+  const xOf = at => LEFT + clamp(at, 0, 1) * (W() - LEFT - PAD);
+  const yOf = v => PAD + (1 - (Math.log10(clamp(v, RAMP_LO, RAMP_HI)) + 1) / 2) * (H - 2 * PAD);
+  const atOf = x => clamp((x - LEFT) / (W() - LEFT - PAD), 0, 1);
+  const vOf = y => clamp(10 ** ((1 - (y - PAD) / (H - 2 * PAD)) * 2 - 1), RAMP_LO, RAMP_HI);
+  // the speed between points as the engine eases it (flat at each point)
+  const valueAt = at => {
+    if (!pts.length) return 1;
+    if (at <= pts[0][0]) return pts[0][1];
+    for (let i = 1; i < pts.length; i++) {
+      const [a, b] = [pts[i - 1], pts[i]];
+      if (at <= b[0]) { const u = (at - a[0]) / Math.max(1e-9, b[0] - a[0]); const e = u * u * (3 - 2 * u); return a[1] + (b[1] - a[1]) * e; }
+    }
+    return pts[pts.length - 1][1];
+  };
+  const draw = () => {
+    const dpr = window.devicePixelRatio || 1, w = W();
+    cv.width = Math.round(w * dpr); cv.height = Math.round(H * dpr); cv.style.height = H + 'px';
+    const g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, H);
+    const css = getComputedStyle(document.documentElement);
+    const accent = css.getPropertyValue('--accent').trim() || '#f4c443', dim = css.getPropertyValue('--faint').trim() || '#6f6d76';
+    const well = css.getPropertyValue('--panel-2').trim() || '#242328';
+    g.font = `10px ${css.getPropertyValue('--mono').trim() || 'monospace'}`;
+    g.fillStyle = dim; g.strokeStyle = dim; g.textBaseline = 'middle';
+    for (const v of [0.1, 0.5, 1, 2, 5, 10]) {
+      const y = yOf(v);
+      g.globalAlpha = v === 1 ? 0.7 : 0.4;
+      g.setLineDash(v === 1 ? [4, 3] : [1, 4]);
+      g.beginPath(); g.moveTo(LEFT, y); g.lineTo(w - PAD, y); g.stroke();
+      if (v !== 5) g.fillText(`${v}×`, 4, y);
+    }
+    g.setLineDash([]); g.globalAlpha = 1; g.textBaseline = 'alphabetic';
+    if (!pts.length) { g.fillStyle = dim; g.textAlign = 'center'; g.fillText('One speed all along', (LEFT + w - PAD) / 2, yOf(1) - 8); g.textAlign = 'left'; return; }
+    g.strokeStyle = accent; g.lineWidth = 2;
+    g.beginPath();
+    for (let x = LEFT; x <= w - PAD; x += 2) { const y = yOf(valueAt(atOf(x))); x === LEFT ? g.moveTo(x, y) : g.lineTo(x, y); }
+    g.stroke();
+    pts.forEach(([at, v], i) => {
+      g.beginPath(); g.arc(xOf(at), yOf(v), i === drag ? 6 : 5, 0, Math.PI * 2);
+      g.fillStyle = i === drag ? accent : well; g.fill(); g.stroke();
+      if (i === drag) { g.fillStyle = accent; g.fillText(`${v.toFixed(v < 1 ? 2 : 1)}×`, clamp(xOf(at) - 12, LEFT, w - 40), yOf(v) < 22 ? yOf(v) + 18 : yOf(v) - 10); }
+    });
+  };
+  const near = e => {
+    const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    return { x, y, i: pts.findIndex(([at, v]) => Math.hypot(xOf(at) - x, yOf(v) - y) < 9) };
+  };
+  cv.addEventListener('pointerdown', e => {
+    const { i } = near(e);
+    if (i < 0) return;
+    drag = i; cv.setPointerCapture(e.pointerId); draw();
+  });
+  cv.addEventListener('pointermove', e => {
+    if (drag < 0) { cv.style.cursor = near(e).i >= 0 ? 'grab' : 'default'; return; }
+    const { x, y } = near(e);
+    const p = pts[drag];
+    // the first and last points stay at the clip's ends; the others keep their order
+    if (drag > 0 && drag < pts.length - 1) p[0] = clamp(atOf(x), pts[drag - 1][0] + 0.02, pts[drag + 1][0] - 0.02);
+    p[1] = Math.round(vOf(y) * 100) / 100;
+    draw();
+  });
+  const drop = () => { if (drag < 0) return; drag = -1; draw(); set(pts.map(p => [...p])); };
+  cv.addEventListener('pointerup', drop);
+  cv.addEventListener('pointercancel', drop);
+  cv.addEventListener('dblclick', e => {
+    if (!pts.length) return;
+    const { x, i } = near(e);
+    if (i > 0 && i < pts.length - 1) pts.splice(i, 1);
+    else if (i < 0) { const at = atOf(x); pts.push([at, Math.round(valueAt(at) * 100) / 100]); pts.sort((a, b) => a[0] - b[0]); }
+    else return;
+    set(pts.map(p => [...p]));
+  });
+  controls.push({ el: wrap, read: c => c, write: (el, c) => {
+    pts = (c.props.ramp || []).map(p => [...p]);
+    drag = -1;
+    [...chips.children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === 0 ? !pts.length : i <= RAMPS.length ? same(pts, RAMPS[i - 1][2]) : false)));
+    head.querySelector('.ramp-len').textContent = pts.length ? `Plays in ${fmtLen(c.end - c.start)}` : '';
+    requestAnimationFrame(draw);
+  } });
 }
 /** Sound on a lane that its picture's clip plays in step with (and has no sound of its own). */
 function pictureInStep(a) {
@@ -3838,8 +4419,12 @@ function scrubFrom(e, deselect) {
   if (!has() || e.button !== 0) return;
   if (deselect && (S.sel.size || S.cut != null)) select([]);
   const at = ev => seek(snapTo(timeAt(ev.clientX), ev, cuts()));
+  S.scrubbing = true;
   at(e);
-  follow(e, at, () => {});
+  follow(e, at, () => {
+    S.scrubbing = false;
+    if (!S.playing) showFrame(S.t);
+  });
 }
 
 /* Clips: click selects (Ctrl or Shift adds), a drag moves (main clips reorder), the edges trim */
@@ -4379,6 +4964,7 @@ function events() {
   const add = t => { if (Number.isFinite(t) && t >= 0) set.add(+t.toFixed(6)); };
   for (const c of S.tl.clips) { add(c.start); add(c.end); keyTimes(c).forEach(add); }
   for (const t of S.tl.transitions || []) { add(t.start); add(t.end); }
+  for (const m of S.tl.markers || []) add(m.time);
   return [...set].sort((a, b) => a - b);
 }
 function seekEvent(dir) {
@@ -4394,13 +4980,49 @@ function followPlayhead() {
 
 /* ---------- export ---------- */
 /** Where the video goes: TikTok, YouTube… Resolves to the choice, or null when cancelled. */
-function pickExport(choices) {
+function pickExport(choices, formats) {
   const dlg = $('#export-pick'), box = $('#export-choices');
+  // the video format: H.264, or H.265 / AV1 where the graphics card encodes them (remembered)
+  const fsel = $('#export-format');
+  let fmt = 'h264';
+  try { fmt = localStorage.getItem('clipcut.exportFormat') || fmt; } catch (_) {}
+  if (!formats.some(f => f.id === fmt)) fmt = 'h264';
+  fsel.innerHTML = '';
+  for (const f of formats) { const o = document.createElement('option'); o.value = f.id; o.textContent = f.name; fsel.appendChild(o); }
+  fsel.value = fmt;
+  // the sizes follow the format: its share of H.264's bitrate for the picture, the sound (AAC,
+  // 320 kb/s) as it is
+  const sizeText = b => { const mb = b / 1e6; return mb >= 1000 ? `about ${(mb / 1000).toFixed(1)} GB` : mb >= 10 ? `about ${mb.toFixed(0)} MB` : `about ${mb.toFixed(1)} MB`; };
+  const sized = c => {
+    const f = formats.find(x => x.id === fmt);
+    if (c.ext !== 'mp4' || !f || f.share === 1) return c.detail;
+    const sound = 320e3 / 8 * dur();
+    return c.detail.replace(/about [\d.]+ [MG]B$/, sizeText(sound + Math.max(0, c.bytes - sound) * f.share));
+  };
+  const fmtNote = () => {
+    const f = formats.find(x => x.id === fsel.value);
+    $('#export-format-note').textContent = f ? f.detail : '';
+    for (const b of box.children) { const c = choices.find(x => `export-${x.id}` === b.id); if (c) b.lastChild.textContent = sized(c); }
+  };
+  fsel.onchange = () => { fmt = fsel.value; try { localStorage.setItem('clipcut.exportFormat', fmt); } catch (_) {} fmtNote(); fsel.blur(); };
   let want = 'project';
   try { want = localStorage.getItem('clipcut.export') || want; } catch (_) {}
   if (!choices.some(c => c.id === want)) want = choices[0].id;
   box.innerHTML = '';
-  const note = () => { const c = choices.find(x => x.id === want); $('#export-note').textContent = (c && c.note) || ''; };
+  // "Even out the loudness": as each choice starts (on for the platforms), or as the person last
+  // left it for that choice
+  const loudKey = id => `clipcut.loudness.${id}`;
+  const loudFor = c => { try { const v = localStorage.getItem(loudKey(c.id)); if (v === 'on' || v === 'off') return v === 'on'; } catch (_) {} return !!c.loudnessOn; };
+  const note = () => {
+    const c = choices.find(x => x.id === want);
+    $('#export-note').textContent = (c && c.note) || '';
+    $('#export-loud-row').hidden = !(c && c.loudness);
+    // only video goes in another format, and only where there is a choice
+    const fmts = !!(c && c.ext === 'mp4') && formats.length > 1;
+    $('#export-format-row').hidden = $('#export-format-note').hidden = !fmts;
+    if (c) $('#export-loud').checked = c.loudness && loudFor(c);
+  };
+  $('#export-loud').onchange = e => { try { localStorage.setItem(loudKey(want), e.target.checked ? 'on' : 'off'); } catch (_) {} };
   for (const c of choices) {
     const b = document.createElement('button');
     b.className = 'choice';
@@ -4408,15 +5030,21 @@ function pickExport(choices) {
     b.setAttribute('role', 'radio');
     b.innerHTML = '<b></b><span></span>';
     b.firstChild.textContent = c.name;
-    b.lastChild.textContent = c.detail;
+    b.lastChild.textContent = sized(c);
     b.addEventListener('click', () => { want = c.id; b.focus(); for (const x of box.children) x.setAttribute('aria-checked', String(x === b)); note(); });
     b.addEventListener('dblclick', () => $('#export-go').click());
     b.setAttribute('aria-checked', String(c.id === want));
     box.appendChild(b);
   }
+  fmtNote();
   note();
   return new Promise(done => {
-    $('#export-go').onclick = () => { try { localStorage.setItem('clipcut.export', want); } catch (_) {} dlg.close(); done(choices.find(c => c.id === want)); };
+    $('#export-go').onclick = () => {
+      try { localStorage.setItem('clipcut.export', want); } catch (_) {}
+      dlg.close();
+      const c = choices.find(x => x.id === want);
+      done(c && { ...c, evenLoudness: c.loudness && $('#export-loud').checked, format: c.ext === 'mp4' ? fmt : 'h264' });
+    };
     $('#export-pick-cancel').onclick = () => { dlg.close(); done(null); };
     dlg.oncancel = () => done(null);
     dlg.showModal();
@@ -4429,7 +5057,9 @@ async function exportClip() {
   await flushSave();
   let choices;
   try { choices = await invoke('export_choices'); } catch (e) { toast(e, true); return; }
-  const choice = await pickExport(choices);
+  let formats = [{ id: 'h264', name: 'H.264', detail: 'Plays everywhere', share: 1 }];
+  try { formats = await invoke('export_formats'); } catch (_) { /* H.264 only */ }
+  const choice = await pickExport(choices, formats);
   if (!choice) return;
   let path;
   try {
@@ -4449,7 +5079,8 @@ async function exportClip() {
     // problems log too, so they can be sent along
     const why = cap(String(GPU_FAIL.reason || '').replace(/\s*\((?:turn )?Export ▸ Hardware encoding off[^)]*\)/gi, '').replace(/;?\s*turn Export ▸ Hardware encoding off.*$/i, '').trim());
     const log = await invoke('note_problem', { what: 'hardware video encoder', detail: GPU_FAIL.reason || '' }).catch(() => null);
-    toast(`The graphics card's video encoder stopped (${why || 'no reason given'}), so ClipCut is exporting again with its own encoder (slower).${log ? ` The details are in ${log}.` : ''}`, true);
+    const as264 = choice.format && choice.format !== 'h264' ? ' as H.264 (only the graphics card encodes H.265 and AV1)' : '';
+    toast(`The graphics card's video encoder stopped (${why || 'no reason given'}), so ClipCut is exporting again with its own encoder${as264} (slower).${log ? ` The details are in ${log}.` : ''}`, true);
   }
   $('#export-cancel').hidden = true;
   $('#export-close').hidden = false;
@@ -4466,6 +5097,14 @@ function exportDetail(a, b) {
   const st = Object.entries(names).map(([k, n]) => [n, ((b.stages || {})[k] || 0) - ((a.stages || {})[k] || 0)]).filter(([, ms]) => ms >= 500).sort((x, y) => y[1] - x[1]);
   return `${drawn}, ${enc}.` + (st.length ? ` Time: ${st.map(([n, ms]) => `${n} ${fmtSecs(ms / 1000)}`).join(', ')}.` : '');
 }
+/** What evening out the loudness did, in a sentence (empty when it didn't run). */
+function loudnessDetail(l) {
+  if (!Array.isArray(l) || !l.every(Number.isFinite)) return '';
+  const [lufs, gain] = l;
+  const fmt = v => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(1)}`;
+  if (Math.abs(gain) < 0.5) return ` Loudness: ${fmt(lufs)} LUFS, already about right.`;
+  return ` Loudness: the video was ${fmt(lufs)} LUFS; it was made ${gain > 0 ? 'louder' : 'quieter'} by ${Math.abs(gain).toFixed(1)} dB.`;
+}
 /** Why the graphics card's encoder last failed (runExport's 'gpu-failed'). */
 const GPU_FAIL = { reason: '' };
 /** One export job, shown in the Export dialog: 'done', 'failed', 'cancelled', or 'gpu-failed'
@@ -4475,7 +5114,7 @@ async function runExport(path, choice, hardware, dlg) {
   $('#export-detail').textContent = '';
   let job;
   try {
-    job = await invoke('export_as', { path, choice: choice.id, hardware });
+    job = await invoke('export_as', { path, choice: choice.id, hardware, loudness: !!choice.evenLoudness, format: choice.format || 'h264' });
   } catch (e) { toast(e, true); dlg.close(); return 'failed'; }
   $('#export-bar').style.width = '0';
   $('#export-meta').textContent = hardware ? 'Starting…' : "Starting again with ClipCut's own encoder…";
@@ -4498,7 +5137,7 @@ async function runExport(path, choice, hardware, dlg) {
       if (st.error) {
         const cancelled = /cancel/i.test(st.error);
         // the hardware encoders' errors say how to turn them off
-        if (!cancelled && hardware && /Hardware encoding|NVENC|Media Foundation|MFT/i.test(st.error)) { GPU_FAIL.reason = st.error; return 'gpu-failed'; }
+        if (!cancelled && hardware && /Hardware encoding|NVENC|AMF|Media Foundation|MFT/i.test(st.error)) { GPU_FAIL.reason = st.error; return 'gpu-failed'; }
         $('#export-title').textContent = cancelled ? 'Export cancelled' : 'Export failed';
         $('#export-meta').textContent = cancelled ? 'Nothing was saved.' : cap(st.error);
         $('#export-meta').className = 'meta err';
@@ -4509,7 +5148,7 @@ async function runExport(path, choice, hardware, dlg) {
       $('#export-title').textContent = 'Export finished';
       $('#export-bar').style.width = '100%';
       $('#export-meta').textContent = `Saved in ${fmtSecs(secs)}${dur() > 0 ? ` (${(dur() / secs).toFixed(1)}× the video's own speed)` : ''}.`;
-      $('#export-detail').textContent = before && after ? exportDetail(before, after) : '';
+      $('#export-detail').textContent = (before && after ? exportDetail(before, after) : '') + loudnessDetail(st.loudness);
       $('#export-meta').className = 'meta ok';
       $('#export-reveal').hidden = false;
       return 'done';
@@ -4530,11 +5169,19 @@ click('#tab-transitions', () => showTab('transitions'));
 click('#tab-graphics', () => openGraphics());
 click('#tab-filters', () => showTab('filters'));
 click('#tab-mixer', () => showTab('mixer'));
+click('#tab-markers', () => showTab('markers'));
+click('#mk-add', () => addMarker());
+click('#mk-chapters', () => copyChapters());
+click('#marker-btn', () => addMarker());
 click('#proxy-make', () => makeProxies(null));
 click('#proxy-check', checkPlayback);
 click('#check-copy', copyCheck);
+click('#colour-check', checkColour);
 click('#check-close', () => $('#check-dlg').close());
 $('#proxy-auto').addEventListener('change', e => setAutoProxies(e.target.checked));
+$('#cap-save').addEventListener('click', saveCapStyle);
+$('#cap-save-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveCapStyle(); } });
+$('#gpu-draw').addEventListener('change', e => setGpuDrawing(e.target.checked));
 $('#proxy-use').addEventListener('change', e => edit('set_proxies', { on: e.target.checked }));
 // the player's quality is the viewer's own choice
 try { const q = localStorage.getItem('clipcut.quality'); if (q && [...$('#quality').options].some(o => o.value === q)) $('#quality').value = q; } catch (_) {}
@@ -4573,7 +5220,11 @@ wireStill();
 click('#play-btn', toggle);
 click('#export-btn', exportClip);
 click('#new-btn', newProject);
-click('#open-btn', openProject);
+click('#open-btn', showHome);
+click('#project-name', projectNameMenu);
+click('#home-new', async () => { await newProject(); hideHome(); });
+click('#home-open', async () => { await openProject(); if (has()) hideHome(); });
+click('#home-back', hideHome);
 click('#undo-btn', undo);
 click('#redo-btn', redo);
 click('#split-btn', split);
@@ -4599,10 +5250,27 @@ $('#stage').addEventListener('pointermove', e => {
   $('#stage').classList.toggle('corner', !!c && cornerAt(c, (e.clientX - r.left) * k, (e.clientY - r.top) * k, k));
 });
 $('#stage').addEventListener('wheel', stageWheel, { passive: false });
-// buttons don't keep the focus, so Space and the editing keys always reach the timeline
-document.addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });
+// Buttons don't take focus (no focus ring after a click), but a click on one does take it away from
+// a box, so the keyboard shortcuts work again straight after (J K L once Play was clicked).
+document.addEventListener('mousedown', e => {
+  if (!e.target.closest('button')) return;
+  e.preventDefault();
+  const f = document.activeElement;
+  if (f && f !== document.body && f.matches('input, select, textarea, [contenteditable]') && !f.closest('dialog') && !e.target.closest('dialog')) f.blur();
+});
+// a slider, tick box, choice or number that has changed gives the keys back too
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t instanceof HTMLElement && t.matches('select, input[type=range], input[type=checkbox], input[type=radio], input[type=number], input[type=color]') && !t.closest('dialog')) t.blur();
+});
 
-$('#ruler').addEventListener('pointerdown', e => scrubFrom(e, false));
+$('#ruler').addEventListener('pointerdown', rulerDown);
+content().addEventListener('contextmenu', timelineContextMenu);
+$('#ruler').addEventListener('pointermove', e => {
+  const m = !S.dragging && markerAt(e.clientX);
+  $('#ruler').style.cursor = m ? 'grab' : '';
+  $('#ruler').title = m ? `${m.name || 'Marker'}${m.notes ? '\n' + m.notes : ''}\nClick to edit, drag to move` : '';
+});
 content().addEventListener('pointerdown', e => {
   if (e.target.closest('.clip, .ruler')) return;
   boxSelect(e);
@@ -4705,6 +5373,104 @@ async function pasteClips() {
   const r = await make('paste_clips', { seconds: S.t });
   if (r) renderSelection();
 }
+/* ---------- Voiceover (Audio tab): a script spoken onto a sound lane ---------- */
+const VO = { voices: null, missing: 0, size: 0, busy: false, audio: null };
+const mb = n => `${Math.round(n / 1e6)} MB`;
+async function loadVoices() {
+  let r;
+  try { r = await invoke('voiceover_voices'); } catch (e) { toast(e, true); return; }
+  VO.voices = r.voices; VO.missing = r.missing; VO.size = r.size;
+  const sel = $('#vo-voice');
+  let want = sel.value;
+  try { want = want || localStorage.getItem('clipcut.voice') || ''; } catch (_) {}
+  sel.innerHTML = '';
+  for (const [label, natural] of [['Natural', true], ['Built in', false]]) {
+    const g = document.createElement('optgroup');
+    g.label = natural ? `Natural${VO.missing ? ' (download once)' : ''}` : 'Built in (robotic, no download)';
+    for (const v of r.voices.filter(v => v.natural === natural)) {
+      const o = document.createElement('option');
+      o.value = v.id;
+      o.textContent = natural ? `${v.name} · ${v.gender}` : v.name;
+      g.appendChild(o);
+    }
+    if (g.children.length) sel.appendChild(g);
+  }
+  const ready = r.voices.filter(v => v.installed);
+  sel.value = r.voices.some(v => v.id === want) ? want : (ready.find(v => v.natural) || ready[0] || r.voices[0] || {}).id || '';
+  voiceNote();
+}
+function voiceNote() {
+  const v = (VO.voices || []).find(x => x.id === $('#vo-voice').value);
+  const need = !!(v && !v.installed);
+  $('#vo-get').hidden = !need;
+  $('#vo-download').textContent = `Download natural voices (${mb(VO.missing || VO.size)}, once)`;
+  $('#vo-note').textContent = v ? (v.description || '') : '';
+  $('#vo-listen').disabled = $('#vo-add').disabled = need || VO.busy;
+}
+function voArgs() {
+  return { text: $('#vo-text').value, voice: $('#vo-voice').value, pace: Number($('#vo-pace').value) || 1 };
+}
+async function listenVoiceover() {
+  if (VO.busy) return;
+  VO.busy = true; voiceNote();
+  $('#vo-listen').textContent = 'Speaking…';
+  try {
+    const bytes = await invoke('preview_voiceover', voArgs());
+    if (VO.audio) { VO.audio.pause(); URL.revokeObjectURL(VO.audio.src); }
+    VO.audio = new Audio(URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' })));
+    await VO.audio.play();
+  } catch (e) { toast(e, true); }
+  VO.busy = false; voiceNote();
+  $('#vo-listen').textContent = 'Listen';
+}
+async function addVoiceover() {
+  if (VO.busy || !has()) { if (!has()) toast('Open a video first, then add a voiceover to it.', true); return; }
+  if (VO.audio) VO.audio.pause();
+  VO.busy = true; voiceNote();
+  $('#vo-add').textContent = 'Speaking…';
+  const r = await make('add_voiceover', () => ({ ...voArgs(), seconds: S.t }));
+  VO.busy = false; voiceNote();
+  $('#vo-add').textContent = 'Add at the playhead';
+  if (r) toast('The voiceover is on a sound lane at the playhead.');
+}
+async function downloadVoices() {
+  if (VO.busy) { invoke('cancel_voices'); return; }
+  VO.busy = true;
+  $('#vo-download').textContent = 'Stop';
+  $('#vo-bar-wrap').hidden = false;
+  try { await invoke('download_voices'); toast('The natural voices are ready.'); } catch (e) { if (!/stopped/i.test(String(e))) toast(e, true); }
+  VO.busy = false;
+  $('#vo-bar-wrap').hidden = true;
+  await loadVoices();
+}
+listen('voice-progress', e => { $('#vo-bar').style.width = (100 * (Number(e.payload) || 0)).toFixed(1) + '%'; });
+$('#vo-voice').addEventListener('change', e => { try { localStorage.setItem('clipcut.voice', e.target.value); } catch (_) {} voiceNote(); });
+click('#vo-listen', listenVoiceover);
+click('#vo-add', addVoiceover);
+click('#vo-download', downloadVoices);
+
+/** Split at scene changes: looks at every frame of `clip` (with progress and Stop), then cuts it
+    wherever a new shot starts, in one undo step. */
+async function splitScenes(clip) {
+  if (S.playing) await pause();
+  const dlg = $('#scene-dlg');
+  $('#scene-bar').style.width = '0';
+  $('#scene-meta').textContent = 'Looking at every frame of the clip…';
+  $('#scene-cancel').onclick = () => { $('#scene-meta').textContent = 'Stopping…'; invoke('cancel_scenes'); };
+  dlg.oncancel = e => { e.preventDefault(); invoke('cancel_scenes'); };
+  dlg.showModal();
+  let r = null;
+  try { r = await serial(() => invoke('split_scenes', { clip })); } catch (e) { dlg.close(); if (!/^stopped/i.test(String(e))) toast(e, true); return; }
+  dlg.close();
+  if (!r) return;
+  apply(r.timeline);
+  toast(r.cuts ? `Cut at ${r.cuts} scene change${r.cuts === 1 ? '' : 's'}.` : 'No scene changes found in this clip: it looks like one shot.');
+}
+listen('scene-progress', e => {
+  const f = Number(e.payload) || 0;
+  $('#scene-bar').style.width = (100 * f).toFixed(1) + '%';
+  if ($('#scene-meta').textContent !== 'Stopping…') $('#scene-meta').textContent = `Looking at every frame of the clip… ${Math.floor(100 * f)}%`;
+});
 /** Freezes the frame at the playhead: of the selected video clip under it, else the main track's. */
 async function freezeFrame() {
   if (!has()) return;
@@ -4713,6 +5479,116 @@ async function freezeFrame() {
   if (r) toast(`Frame frozen for ${FREEZE_SECONDS} seconds: trim the still to change how long`);
 }
 const FREEZE_SECONDS = 3;
+
+/* ---------- right-click menus ----------
+   ClipCut's own menus (the web view's Back / Reload / Inspect menu never shows: Reload would throw
+   the interface away mid-edit). Text boxes keep the system's menu for cut, copy, paste and spelling. */
+const MENU = { el: null };
+const typingTarget = t => !!(t && t.closest && t.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, [contenteditable="true"]'));
+function closeMenu() {
+  if (!MENU.el) return;
+  MENU.el.remove();
+  MENU.el = null;
+}
+/** Shows a menu at (x, y): items `{ label, keys?, fn, disabled? }`, `'-'` for a line between groups. */
+function showMenu(x, y, items) {
+  closeMenu();
+  const m = document.createElement('div');
+  m.className = 'menu';
+  m.id = 'context-menu';
+  m.setAttribute('role', 'menu');
+  for (const it of items) {
+    if (it === '-') { const hr = document.createElement('div'); hr.className = 'menu-sep'; m.appendChild(hr); continue; }
+    const b = document.createElement('button');
+    b.setAttribute('role', 'menuitem');
+    b.disabled = !!it.disabled;
+    if (it.id) b.dataset.item = it.id;
+    b.innerHTML = `<span></span><kbd></kbd>`;
+    b.firstChild.textContent = it.label;
+    b.lastChild.textContent = it.keys ? keyText(it.keys) : '';
+    b.addEventListener('click', () => { closeMenu(); it.fn(); });
+    m.appendChild(b);
+  }
+  // drop separators at the ends and doubled ones (items left out)
+  for (const sep of [...m.querySelectorAll('.menu-sep')]) {
+    const prev = sep.previousElementSibling, next = sep.nextElementSibling;
+    if (!prev || !next || next.classList.contains('menu-sep')) sep.remove();
+  }
+  if (!m.children.length) return;
+  document.body.appendChild(m);
+  // kept inside the window
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+  m.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  MENU.el = m;
+  const first = m.querySelector('button:not(:disabled)');
+  if (first) first.focus({ preventScroll: true });
+}
+document.addEventListener('pointerdown', e => { if (MENU.el && !MENU.el.contains(e.target)) closeMenu(); }, true);
+window.addEventListener('blur', closeMenu);
+window.addEventListener('resize', closeMenu);
+document.addEventListener('keydown', e => {
+  if (!MENU.el) return;
+  const items = [...MENU.el.querySelectorAll('button:not(:disabled)')];
+  const at = items.indexOf(document.activeElement);
+  if (e.key === 'Escape') closeMenu();
+  else if (e.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
+  else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length]?.focus();
+  else if (e.key === 'Enter' || e.key === ' ') { if (at >= 0) items[at].click(); }
+  else return;
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+/** No web-view menu anywhere in a document (`doc`: ClipCut's, or Graphics' page in its frame). */
+function noWebMenu(doc) {
+  doc.addEventListener('contextmenu', e => { if (!typingTarget(e.target)) e.preventDefault(); });
+}
+noWebMenu(document);
+
+/** What a right-click on clip `c` offers. */
+function clipMenu(c) {
+  const sel = selectedClips();
+  const one = sel.length === 1 ? sel[0] : null;
+  const under = sel.some(x => x.start <= S.t + 1e-6 && x.end > S.t + 1e-6);
+  const video = one && one.track[0] === 'V' && one.kind === 'video' && !one.props.freeze && one.start <= S.t + 1e-6 && one.end > S.t;
+  const pic = one && (one.track[0] === 'V' ? one : one.link && S.tl.clips.find(v => v.link === one.link && v.track[0] === 'V'));
+  const snd = one && (one.track[0] === 'A' ? one : soundOf(one));
+  const items = [
+    { id: 'split', label: 'Split at the playhead', keys: 'split', fn: () => split(), disabled: !under },
+    { id: 'freeze', label: 'Freeze the frame at the playhead', keys: 'freeze', fn: () => freezeFrame(), disabled: !video },
+    '-',
+    { id: 'copy', label: sel.length > 1 ? `Copy ${sel.length} clips` : 'Copy', keys: 'copy', fn: () => copyClips() },
+    { id: 'paste', label: 'Paste at the playhead', keys: 'paste', fn: () => pasteClips() },
+    { id: 'delete', label: sel.length > 1 ? `Delete ${sel.length} clips` : 'Delete', keys: 'delete', fn: () => deleteSelection() },
+    '-',
+  ];
+  if (one && one.graphic) items.push({ id: 'graphic', label: 'Edit in Graphics', fn: () => openGraphics(one.id) });
+  if (one && !isCap(one) && one.kind !== 'text' && one.kind !== 'image') items.push({ id: 'reverse', label: one.props.reverse ? 'Play forwards again' : 'Reverse', fn: () => edit('set_reverse', { clips: [one.id], on: !one.props.reverse }) });
+  if (pic && snd && one) {
+    if (snd.track === 'A1') items.push({ id: 'extract', label: 'Extract audio', fn: () => make('extract_audio', { clip: one.id }) });
+    else items.push({ id: 'unlink', label: 'Unlink from picture', fn: () => edit('unlink_sound', { clip: one.id }) });
+  } else if (one && one.track[0] === 'A' && one.track !== 'A1' && !one.link && pictureInStep(one)) {
+    items.push({ id: 'link', label: 'Link to picture', fn: () => edit('link_sound', { clip: one.id }) });
+  }
+  if (one && one.kind === 'text' && !one.title) items.push({ id: 'title', label: 'Save as title', fn: () => saveAsTitle(clipById(one.id)) });
+  return items;
+}
+function clipContextMenu(c, e) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (!S.sel.has(c.id)) select([c.id]);
+  showMenu(e.clientX, e.clientY, clipMenu(clipById(c.id) || c));
+}
+/** A right-click on the timeline where there is no clip. */
+function timelineContextMenu(e) {
+  if (!has() || e.target.closest('.clip')) return;
+  e.preventDefault();
+  showMenu(e.clientX, e.clientY, [
+    { id: 'paste', label: 'Paste at the playhead', keys: 'paste', fn: () => pasteClips() },
+    { id: 'marker', label: 'Add a marker at the playhead', keys: 'marker', fn: () => addMarker() },
+    '-',
+    { id: 'select-all', label: 'Select every clip', keys: 'select-all', fn: () => select(visibleClips().map(c => c.id)) },
+  ]);
+}
 
 /* ---------- keyboard shortcuts: every action's keys, which the user can change ---------- */
 // a frame at a time (Shift: 10): the selected cut moves, else the selected lane clips
@@ -4729,13 +5605,14 @@ const ACTIONS = [
   { group: 'Playback', id: 'second-on', label: 'Forward one second', keys: [], fn: () => seekBy(1) },
   { group: 'Playback', id: 'five-back', label: 'Back five seconds', keys: ['Shift+ArrowLeft'], fn: () => seekBy(-5) },
   { group: 'Playback', id: 'five-on', label: 'Forward five seconds', keys: ['Shift+ArrowRight'], fn: () => seekBy(5) },
-  { group: 'Playback', id: 'cut-back', label: 'Go to the previous event (a cut, a clip’s start or end, a keyframe, a transition)', keys: ['ArrowUp'], fn: () => seekEvent(-1) },
-  { group: 'Playback', id: 'cut-on', label: 'Go to the next event (a cut, a clip’s start or end, a keyframe, a transition)', keys: ['ArrowDown'], fn: () => seekEvent(1) },
+  { group: 'Playback', id: 'cut-back', label: 'Go to the previous event (a cut, a clip’s start or end, a keyframe, a transition, a marker)', keys: ['ArrowUp'], fn: () => seekEvent(-1) },
+  { group: 'Playback', id: 'cut-on', label: 'Go to the next event (a cut, a clip’s start or end, a keyframe, a transition, a marker)', keys: ['ArrowDown'], fn: () => seekEvent(1) },
   { group: 'Playback', id: 'start', label: 'Go to the start', keys: ['Home'], fn: () => { seek(0); scrollToTime(0); } },
   { group: 'Playback', id: 'end', label: 'Go to the end', keys: ['End'], fn: () => { seek(Infinity); scrollToTime(dur()); } },
   { group: 'Editing', id: 'split', label: 'Split at the playhead', keys: ['S'], once: true, fn: () => split() },
   { group: 'Editing', id: 'still', label: 'Take a still at the playhead (for Thumbnails or as a PNG)', keys: [], fn: () => stillAtPlayhead() },
   { group: 'Editing', id: 'freeze', label: 'Freeze the frame at the playhead', keys: ['F'], once: true, fn: () => freezeFrame() },
+  { group: 'Editing', id: 'marker', label: 'Add a marker with a note at the playhead', keys: ['M'], once: true, fn: () => addMarker() },
   { group: 'Editing', id: 'delleft', label: 'Delete to the left of the playhead', keys: ['Q'], once: true, fn: () => splitKeep('right') },
   { group: 'Editing', id: 'delright', label: 'Delete to the right of the playhead', keys: ['W'], once: true, fn: () => splitKeep('left') },
   { group: 'Editing', id: 'delete', label: 'Delete the selection (clips, a keyframe, a transition or transcript words)', keys: ['Delete', 'Backspace'], once: true, fn: () => deleteSelection() },
@@ -4760,6 +5637,8 @@ const ACTIONS = [
   { group: 'Timeline', id: 'zoom-fit', label: 'Fit the whole video', keys: ['Ctrl+0'], fn: () => fitZoom() },
   { group: 'Project', id: 'new', label: 'New project', keys: ['Ctrl+N'], fn: () => newProject() },
   { group: 'Project', id: 'open', label: 'Open a project', keys: ['Ctrl+O'], fn: () => openProject() },
+  { group: 'Project', id: 'projects', label: 'All projects', keys: ['Ctrl+Shift+O'], fn: () => showHome() },
+  { group: 'Project', id: 'save-as', label: 'Save the project as…', keys: ['Ctrl+Shift+S'], fn: () => saveProjectAs() },
   { group: 'Project', id: 'save', label: 'Save now', keys: ['Ctrl+S'], fn: () => { saveNow(); } },
   { group: 'Project', id: 'import', label: 'Import media', keys: ['Ctrl+I'], fn: () => importClips() },
   { group: 'Project', id: 'export', label: 'Export', keys: ['Ctrl+E'], fn: () => exportClip() },
@@ -4868,9 +5747,19 @@ function saveKeys() {
 rebuildKeymap();
 invoke('load_shortcuts').then(useKeyChanges).catch(() => useKeyChanges({}));
 
+/** Whether a key pressed in `el` is someone typing (or choosing) there, so shortcuts leave it alone:
+ * text and number boxes, notes, dropdowns; a slider keeps its own arrow keys. Tick boxes, buttons and
+ * sliders otherwise pass every key on. */
+function typingIn(el, e) {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable || el.matches('textarea, select')) return true;
+  if (!el.matches('input')) return false;
+  if (el.type === 'range') return /^(Arrow|Page|Home|End)/.test(e.key);
+  return !/^(checkbox|radio|color|button|submit|reset|file)$/.test(el.type);
+}
 document.addEventListener('keydown', e => {
   if (!$('#graphics-view').hidden) { if (e.key === 'Escape') { e.preventDefault(); closeGraphics(); } return; }
-  if (e.target.closest('input, textarea, select') || document.querySelector('dialog[open]') || S.dragging) return;
+  if (typingIn(e.target, e) || document.querySelector('dialog[open]') || S.dragging) return;
   if (KY.picking && e.key === 'Escape') { e.preventDefault(); stopPicking(); return; }
   const combo = comboOf(e);
   const a = combo && KEYMAP.get(combo);
@@ -5106,6 +5995,8 @@ renderTextStyles();
 invoke('restore').then(r => {
   apply(r.timeline, { fit: true });
   if (r.errors.length) toast(r.errors.join('\n'), true);
+  // the home screen first, with the last project open behind it (not when started with files)
+  if (!r.from_files) showHome();
 }).catch(e => {
   toast(e, true);
   invoke('timeline').then(tl => apply(tl, { fit: true })).catch(() => {});

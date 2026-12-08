@@ -218,6 +218,7 @@ impl Studio {
             let cx = filmcraft_render::effects::FxCtx {
                 t: filmcraft_time::Tick::ZERO,
                 px_scale: 1.0,
+                mask_scale: 1.0,
                 seconds: 0.0,
                 timecode: "",
                 clip_name: "",

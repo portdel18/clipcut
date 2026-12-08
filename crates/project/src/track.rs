@@ -39,7 +39,7 @@ pub struct Marker {
     pub color: Label,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TrackKind {
     #[default]
     Video,
@@ -78,10 +78,6 @@ pub struct TrackItem {
     pub speed: f64,
     #[serde(default)]
     pub reverse: bool,
-    /// Speed/Duration ▸ Maintain Audio Pitch: at another speed the sound is time-stretched
-    /// (`filmcraft_audio_dsp::stretch`) instead of played faster or slower like a tape.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub maintain_pitch: bool,
     pub enabled: bool,
     /// Linked partner items (video ↔ audio of the same source).
     #[serde(default)]
@@ -109,6 +105,10 @@ pub struct TrackItem {
     /// Video Options ▸ Time Interpolation: how frames are made when the clip's speed is changed.
     #[serde(default, skip_serializing_if = "TimeInterpolation::is_default")]
     pub time_interpolation: TimeInterpolation,
+    /// Speed/Duration ▸ Maintain Audio Pitch: at another speed the clip's audio is time-stretched
+    /// and keeps its pitch, instead of being resampled (varispeed) and sounding higher or lower.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maintain_pitch: bool,
     /// Frame Hold Options ▸ Hold Filters: effects are evaluated at the held frame's time instead
     /// of animating through the hold.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -190,7 +190,7 @@ impl TrackItem {
     pub fn range(&self) -> TimeRange {
         TimeRange::new(self.start, self.duration)
     }
-    /// Media time displayed at timeline time `t` (ignores time remapping keyframes).
+    /// Media time displayed at timeline time `t` (a speed ramp included: [`crate::ramp`]).
     pub fn source_time_at(&self, t: Tick) -> Tick {
         if let Some(h) = self.frame_hold {
             return h;
@@ -209,6 +209,9 @@ impl TrackItem {
     /// Media time at timeline time `t` ignoring any frame hold.
     pub fn moving_source_time_at(&self, t: Tick) -> Tick {
         let rel = t - self.start;
+        if let Some(m) = self.ramp_media_at(rel) {
+            return m;
+        }
         let scaled = Tick((rel.0 as f64 * self.speed.abs()).round() as i64);
         if self.reverse {
             self.source_in + Tick((self.duration.0 as f64 * self.speed.abs()).round() as i64) - scaled - Tick(1)
@@ -218,6 +221,9 @@ impl TrackItem {
     }
     /// Media time consumed by the item (the source out point).
     pub fn source_out(&self) -> Tick {
+        if let Some(m) = self.ramp_media_at(self.duration) {
+            return m;
+        }
         self.source_in + Tick((self.duration.0 as f64 * self.speed.abs()).round() as i64)
     }
     pub fn effect(&self, id: &str) -> Option<&EffectInstance> {
@@ -354,6 +360,43 @@ impl Track {
         let idx = self.items.partition_point(|i| i.start <= t);
         idx.checked_sub(1).map(|i| &self.items[i]).filter(|i| t < i.end())
     }
+    /// A one-sided audio fade can span several pieces after a multicamera switch.
+    /// Follow contiguous pieces of the same source so a shortened fade can grow again.
+    pub fn multicam_fade_span(&self, fade: &Transition) -> Option<TimeRange> {
+        if self.kind != TrackKind::Audio {
+            return None;
+        }
+        let (anchor, incoming) = match (fade.from, fade.to) {
+            (None, Some(id)) => (id, true),
+            (Some(id), None) => (id, false),
+            _ => return None,
+        };
+        let index = self.items.iter().position(|item| item.id == anchor)?;
+        let item = &self.items[index];
+        item.multicam.as_ref()?;
+        let continues = |a: &TrackItem, b: &TrackItem| {
+            a.end() == b.start
+                && a.item == b.item
+                && a.multicam.is_some()
+                && b.multicam.is_some()
+                && a.speed == b.speed
+                && a.reverse == b.reverse
+                && a.frame_hold == b.frame_hold
+                && a.source_time_at(b.start).0.abs_diff(b.source_time_at(b.start).0) <= 1
+        };
+        let (mut first, mut last) = (index, index);
+        if incoming {
+            while self.items.get(last + 1).is_some_and(|next| continues(&self.items[last], next)) {
+                last += 1;
+            }
+        } else {
+            while first > 0 && continues(&self.items[first - 1], &self.items[first]) {
+                first -= 1;
+            }
+        }
+        Some(TimeRange::from_bounds(self.items[first].start, self.items[last].end()))
+    }
+
     pub fn item(&self, id: ClipId) -> Option<&TrackItem> {
         self.items.iter().find(|i| i.id == id)
     }

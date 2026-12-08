@@ -51,6 +51,10 @@ pub struct ClipView {
     pub title: Option<String>,
     /// A picture whose background was removed: the media item of the picture as it was.
     pub cut_from: Option<u64>,
+    /// False when the clip is turned off (a file's further sound tracks start that way).
+    pub on: bool,
+    /// Sound clips of media with several sound tracks: which one it plays.
+    pub sound_track: Option<crate::tracks::SoundTrack>,
 }
 
 /// A track as a lane of the timeline: `V1` and `A1` are the main track's picture and sound.
@@ -135,6 +139,8 @@ pub struct TimelineView {
     pub mix: crate::mixer::MixView,
     /// The transitions on the main track's cuts.
     pub transitions: Vec<crate::transitions::TransitionView>,
+    /// Markers with notes, in time order.
+    pub markers: Vec<crate::markers::MarkerView>,
     pub media: Vec<MediaView>,
     /// The player shows proxies where clips have them.
     pub proxies: bool,
@@ -228,6 +234,8 @@ impl Studio {
                             beats: crate::beats::beats_of(i),
                             title: crate::titles::title_of(i),
                             cut_from: if prefix == "V" { crate::cutouts::cut_from(i) } else { None },
+                            on: i.enabled,
+                            sound_track: if prefix == "A" { crate::tracks::sound_track(&s.project, i) } else { None },
                         });
                     }
                 }
@@ -283,6 +291,7 @@ impl Studio {
             lanes,
             captions: self.captions_view(),
             transitions: self.transitions_view(),
+            markers: self.session.active_sequence().map(crate::markers::markers_of).unwrap_or_default(),
             mix: self.mix_view(),
             media: media.into_iter().map(|(_, m)| m).collect(),
             proxies: s.prefs.media.enable_proxies,
@@ -321,15 +330,20 @@ impl Studio {
         if !it.has_video() {
             return Err(Error::Invalid(format!("{} has no picture, so it can't go on the main track: sound goes on a lane below it", it.name)));
         }
+        let len = it.duration();
         if self.session.active_sequence().is_none() {
             let name = self.session.project.item(ItemId(item)).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
             let name = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(name);
-            self.session.execute("file.newSequence", json!({"fromItem": item, "name": name})).map_err(engine)?;
-            return Ok(());
+            return self.first_track_plays(|s| s.session.execute("file.newSequence", json!({"fromItem": item, "name": name})).map(|_| ()).map_err(engine));
         }
-        let end = self.main_end()?;
-        self.session.execute("timeline.place", json!({"item": item, "track": "V1", "audioTrack": "A1", "time": end.0})).map_err(engine)?;
-        Ok(())
+        self.group("Add Clip", |s| {
+            let end = s.main_end()?;
+            // a file's further sound tracks go on the lanes below the main track's sound
+            s.room_for_tracks(item, 0, end, Tick(end.0.saturating_add(len.0)))?;
+            s.first_track_plays(|s| {
+                s.session.execute("timeline.place", json!({"item": item, "track": "V1", "audioTrack": "A1", "time": end.0})).map(|_| ()).map_err(engine)
+            })
+        })
     }
 
     /// Puts a media item on the main track at position `index` (0 = first; past the end appends).

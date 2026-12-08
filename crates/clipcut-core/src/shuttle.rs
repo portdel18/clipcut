@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use filmcraft_audio_dsp::stretch::Wsola;
+use crate::wsola::Wsola;
 
 use crate::AudioFeed;
 

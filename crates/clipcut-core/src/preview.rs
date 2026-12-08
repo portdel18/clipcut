@@ -30,6 +30,83 @@ pub fn preview_scale(w: u32, max_width: u32, quality: &str) -> f32 {
     s.min(cap)
 }
 
+/// Builds a renderer that draws on the graphics card (the app registers the export's GPU
+/// renderer: [`set_gpu_renderer`]).
+pub type GpuRendererFactory = fn() -> Option<Box<dyn filmcraft_export::FrameRenderer>>;
+
+static GPU_FACTORY: std::sync::OnceLock<GpuRendererFactory> = std::sync::OnceLock::new();
+/// The person turned it off.
+static GPU_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// There is no usable graphics card, or its renderer panicked.
+static GPU_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Pictures drawn on the graphics card and on the processor (Check playback reports them).
+static GPU_DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CPU_DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The most renderers kept between pictures: the player's workers and the paused frame.
+const GPU_KEPT: usize = 4;
+
+fn gpu_idle() -> &'static std::sync::Mutex<Vec<Box<dyn filmcraft_export::FrameRenderer>>> {
+    static I: std::sync::OnceLock<std::sync::Mutex<Vec<Box<dyn filmcraft_export::FrameRenderer>>>> = std::sync::OnceLock::new();
+    I.get_or_init(Default::default)
+}
+
+/// Draw the player's pictures on the graphics card with renderers `f` builds (the export's GPU
+/// renderer: the same picture an export makes). A frame it can't draw there goes to the
+/// processor, as without one.
+pub fn set_gpu_renderer(f: GpuRendererFactory) {
+    let _ = GPU_FACTORY.set(f);
+}
+
+/// Turn drawing on the graphics card on or off (on by default when a renderer is registered).
+pub fn set_gpu_drawing(on: bool) {
+    GPU_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
+    if !on {
+        gpu_idle().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    }
+}
+
+/// Whether the player draws on the graphics card: one is registered and it hasn't been turned off
+/// or failed.
+pub fn gpu_drawing() -> bool {
+    gpu_usable() && !GPU_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the player could draw on the graphics card: one is registered and hasn't failed.
+pub fn gpu_usable() -> bool {
+    GPU_FACTORY.get().is_some() && !GPU_FAILED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Pictures the player drew on the graphics card and on the processor so far.
+pub fn drawn_counts() -> (u64, u64) {
+    (GPU_DRAWN.load(std::sync::atomic::Ordering::Relaxed), CPU_DRAWN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The frame drawn on the graphics card: opaque 8-bit sRGB, as the processor draws it. `None`
+/// when there is no renderer, or this frame must go to the processor.
+fn gpu_frame(project: &Project, sequence: ItemId, t: Tick, opts: filmcraft_render::RenderOptions, provider: &PoolProvider) -> Option<(usize, usize, Vec<u8>)> {
+    if !gpu_drawing() {
+        return None;
+    }
+    let factory = GPU_FACTORY.get()?;
+    let kept = gpu_idle().lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop();
+    let made = || std::panic::catch_unwind(factory).ok().flatten();
+    let Some(mut r) = kept.or_else(made) else {
+        // no usable graphics card: don't look again for every picture
+        GPU_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        return None;
+    };
+    let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.render_rgba8(project, sequence, t, opts, provider))) else {
+        // a renderer that panicked isn't trusted again: the processor draws from now on
+        GPU_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        return None;
+    };
+    let mut idle = gpu_idle().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if idle.len() < GPU_KEPT {
+        idle.push(r);
+    }
+    out
+}
+
 /// Renders frames of the sequence as it was when the feed was made, from any thread.
 #[derive(Clone)]
 pub struct FrameFeed {
@@ -52,6 +129,11 @@ impl FrameFeed {
         // as the engine's monitor draws it: a frame that is one opaque 8-bit picture as it is goes
         // straight to bytes, without the float picture in between
         let (w, h, mut rgba) = filmcraft_media::cancel::with_draft(draft && self.scale <= 0.5, || {
+            if let Some(f) = gpu_frame(&self.project, self.sequence, t, opts, self.provider.as_ref()) {
+                GPU_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return f;
+            }
+            CPU_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             filmcraft_render::render_sequence_rgba8(&self.project, self.sequence, t, opts, self.provider.as_ref())
         });
         // over black, opaque (the bytes keep the picture's alpha for monitors that show it)
@@ -61,6 +143,19 @@ impl FrameFeed {
         let w = u32::try_from(w).map_err(engine)?;
         let h = u32::try_from(h).map_err(engine)?;
         Ok(Frame { w, h, rgba })
+    }
+
+    /// Frame `n` drawn as an export draws it on the processor (the float picture over black),
+    /// for checking the graphics card's drawing against it.
+    #[doc(hidden)]
+    pub fn render_as_exported(&self, n: i64) -> Result<Frame> {
+        let n = n.clamp(0, (self.frames - 1).max(0));
+        let t = self.rate.tick_of(n);
+        let opts = filmcraft_render::RenderOptions { scale: self.scale, captions: true, ..Default::default() };
+        let image = filmcraft_render::render_sequence(&self.project, self.sequence, t, opts, self.provider.as_ref());
+        let w = u32::try_from(image.w).map_err(engine)?;
+        let h = u32::try_from(image.h).map_err(engine)?;
+        Ok(Frame { w, h, rgba: image.over_black_rgba8() })
     }
 
     /// The frame showing at `seconds`.
@@ -140,6 +235,9 @@ pub struct MediaProbe {
     /// Where the first clip showing it is on the timeline (start, end in seconds), to time the
     /// player there.
     pub on_timeline: Option<(f64, f64)>,
+    /// Three moments of that clip (a fifth, half and four fifths of the way through): timeline
+    /// seconds and the media seconds showing there, for the Colour check.
+    pub moments: Vec<(f64, f64)>,
 }
 
 impl Studio {
@@ -164,15 +262,23 @@ impl Studio {
                 let path = self.session.media.follow(&path).unwrap_or(path);
                 // a fresh copy of the file, not the player's: its cache would hide the decoding
                 let source = self.session.media.open_file(&path, &*self.session.services).ok()?;
-                let on_timeline = self.session.active_sequence().and_then(|q| {
-                    q.video_tracks
-                        .iter()
-                        .flat_map(|t| t.items.iter())
-                        .filter(|c| c.item == id && c.enabled)
-                        .min_by_key(|c| c.start)
-                        .map(|c| (c.start.seconds(), c.end().seconds()))
+                let first = self.session.active_sequence().and_then(|q| {
+                    let c = q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|c| c.item == id && c.enabled).min_by_key(|c| c.start)?;
+                    Some((c.clone(), q.settings.frame_rate))
                 });
-                Some(MediaProbe { name, path, info, source, on_timeline })
+                let on_timeline = first.as_ref().map(|(c, _)| (c.start.seconds(), c.end().seconds()));
+                let moments = first
+                    .map(|(c, rate)| {
+                        [0.2, 0.5, 0.8]
+                            .iter()
+                            .map(|f| {
+                                let t = rate.snap(c.start + Tick((c.duration.0 as f64 * f) as i64));
+                                (t.seconds(), c.source_time_at(t).seconds())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(MediaProbe { name, path, info, source, on_timeline, moments })
             })
             .take(max)
             .collect()

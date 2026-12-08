@@ -172,9 +172,45 @@ pub async fn set_captions_on(on: bool, app: tauri::State<'_, App>) -> Result<Tim
     studio_edit(&app, move |s| s.set_captions_on(on)).await.map(|(_, v)| v)
 }
 
+/// The caption looks to pick from: ClipCut's, then the person's own (`mine`, kept in
+/// `caption-styles.json` in the settings folder).
 #[tauri::command]
-pub fn caption_presets() -> serde_json::Value {
-    clipcut_core::caption_presets()
+pub fn caption_presets(handle: tauri::AppHandle) -> serde_json::Value {
+    let mut list: Vec<serde_json::Value> = clipcut_core::caption_presets().as_array().cloned().unwrap_or_default();
+    if let Some(f) = styles_file(&handle) {
+        list.extend(mine(clipcut_core::saved_caption_styles(&f)));
+    }
+    serde_json::Value::Array(list)
+}
+
+/// Keeps the captions' look (`style`, as the timeline view gives it) as one of the person's own,
+/// called `name`. Their looks afterwards.
+#[tauri::command]
+pub fn save_caption_style(name: String, style: serde_json::Value, handle: tauri::AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    let f = styles_file(&handle).ok_or("the caption style couldn't be saved: there is no settings folder")?;
+    clipcut_core::save_caption_style(&f, &name, &style).map(mine).map_err(|e| e.to_string())
+}
+
+/// Removes the person's caption look called `name`. Their looks afterwards.
+#[tauri::command]
+pub fn remove_caption_style(name: String, handle: tauri::AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    let f = styles_file(&handle).ok_or("the caption style couldn't be removed: there is no settings folder")?;
+    clipcut_core::remove_caption_style(&f, &name).map(mine).map_err(|e| e.to_string())
+}
+
+fn styles_file(handle: &tauri::AppHandle) -> Option<PathBuf> {
+    handle.path().app_config_dir().ok().map(|d| d.join("caption-styles.json"))
+}
+
+fn mine(list: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    list.into_iter()
+        .map(|mut v| {
+            if let Some(o) = v.as_object_mut() {
+                o.insert("mine".into(), true.into());
+            }
+            v
+        })
+        .collect()
 }
 
 /// Asks where to save the subtitle file (`.srt`, or `.vtt` for the web).

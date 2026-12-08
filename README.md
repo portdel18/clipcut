@@ -34,6 +34,14 @@ Your footage stays on your computer: ClipCut reads it from disk and writes expor
 
 ## Using it
 
+**Projects.** ClipCut opens on your projects: every one in `Documents\ClipCut` and the ones you
+opened from elsewhere, newest first, each with a picture of it and its length. Click one to open it,
+or **New project**; the one you were editing is open behind, so **Back to editing** (or Esc) is
+instant. **⋯** (or a right-click) on a project renames, duplicates, shows it in its folder or moves
+it to the Recycle Bin (with its folder, when that holds only ClipCut's own Graphics, Voiceovers,
+Cut-outs and Proxies). **Projects** in the top bar (`Ctrl+Shift+O`) comes back here; the project's
+name in the top bar renames it or saves it somewhere else (**Save as…**, `Ctrl+Shift+S`).
+
 **Adding clips.** **Import** (`Ctrl+I`) or drop videos on the window: they go to the end of the main
 track, in order. Drag a Media card onto the timeline to put it between clips, or press its **+** to add
 it at the end again.
@@ -55,6 +63,12 @@ for text the words, font, size, bold and italic, alignment, colour, outline, box
 drag is one undo step. **Ratio** (under the player) turns the canvas into 9:16 for TikTok, Reels and
 Shorts, 1:1 or 4:5; clips are refitted to the new shape.
 
+**Voiceover.** The **Audio** tab's Voiceover section reads a script aloud: type what the voice
+says (`[pause 1s]` adds a pause), pick a voice and a speed, **Listen**, then **Add at the playhead**:
+it goes on a sound lane as `Voiceover 1.wav`, saved beside the project. The built-in voices need no
+download but sound robotic; the natural voices (Kokoro-82M, Apache-2.0) are a one-time download of
+about 340 MB, kept with the speech models and checked file by file.
+
 **Two-mic recordings.** A clip recorded with a microphone on each side (one person on the left, one
 on the right) chooses how its sides play under Sound: **As recorded**, **Left mic** or **Right mic**
 (that side in both ears), or **Both mics** (both sides mixed into both ears), with a level for each
@@ -68,10 +82,33 @@ it keeps the voice and takes out hiss, fans, traffic, wind and chatter. **Standa
 steady noise only and changes the voice least. **Strength** sets how far the noise goes down.
 **Enhance voice** makes speech clearer and more even.
 
+**Check colour.** In the Media panel, under **Smooth playback**, **Check this computer: Colour** measures how saturated each video is at three
+moments: the footage as recorded, a standard conversion of it to normal (SDR) video, and the picture
+the player shows, with a report to copy and send.
+
+**Split at scene changes.** For a clip that is already edited (a broadcast segment, someone
+else's video), **Split at scene changes** under Speed looks at every frame of the clip and cuts it
+wherever a new shot starts, with its sound, in one undo step. A bar shows how far it has got, and
+Stop leaves the clip as it was.
+
+**Markers with notes.** Press `M` (or the flag on the toolbar), while the video plays or stops, to
+mark the moment at the playhead. Write a name and notes and pick a colour in the **Markers** tab, which
+lists them all; click one to go there. On the ruler, click a flag to open it or drag it to move it; ↑/↓
+stop at markers too. A marker over the main track stays on its footage when you cut, delete or move
+clips. **Copy as YouTube chapters** turns the named markers into lines for the video's description,
+and says what YouTube would refuse (the first at 0:00, three or more, 10 seconds or longer each).
+
 **Speed, reverse, freeze.** Speed keeps the voice's pitch (switch it off under Speed for the tape
 effect); **Reverse** plays the clip backwards; **Freeze** (the toolbar, or `F`) puts a 3-second still of
 the frame at the playhead into the video and pushes the rest along (trim the still to change its
 length). The sound pauses during the freeze, so speech stays with its picture.
+
+**Speed curves.** Under Speed, a **speed curve** makes a clip speed up and slow down along its
+footage: **Moment** (fast, slow motion on the middle, fast again), **Burst**, **Speed up**, **Slow
+down**, **Montage**, **Jump**, or **Custom**. Drag a point on the graph up to play faster there, down
+to play slower; double-click to add a point or take one away. The clip keeps the same footage, so its
+length changes and the main track moves along. The sound speeds up and slows down with the picture,
+its pitch with it. Picking one speed for the clip, or **None**, takes the curve off.
 
 **Stills.** The camera button under the player takes the frame at the playhead (of the selected
 clip, or the main track's), and the one on a video in the Media panel takes any frame of that file:
@@ -81,6 +118,13 @@ video file at its own size, without text or captions. In Thumbnails, **Remove ba
 person or object out of the photo (or the inset) with an AI model on this computer: it downloads
 once (178 MB) and nothing is uploaded; a graphics card makes it take seconds, without one it takes up
 to half a minute. **Put background back** undoes it.
+
+**Crop, flip and blur.** Under Properties, a video or picture clip can be cropped from each side,
+flipped left to right or upside down, and blurred. They work on the clip's own picture, so a cropped
+clip can still be moved and scaled, and each goes away when set back to nothing.
+
+**Right-click** a clip for split, freeze, copy, paste, delete, reverse, extract or link its sound, and
+Edit in Graphics; the empty timeline for paste, a marker and select all; a Media card to add it.
 
 **Remove a colour.** Under Properties, a video or picture clip can lose a green screen (or any flat
 colour): tick **Remove a colour**, or press **Pick from the video** and click the colour in the
@@ -173,7 +217,10 @@ the clip.
 **Export choices.** **Export** asks where the video goes: as the project is, TikTok / Reels / Shorts
 (1080 × 1920), YouTube (1080p or 4K, in the video's shape), a small file to send, a ProRes master,
 or the sound alone, each with its size and roughly how big the file will be. A 16:9 video for
-TikTok gets a note to change Ratio to 9:16 first.
+TikTok gets a note to change Ratio to 9:16 first. **Even out the loudness** (on for TikTok, YouTube
+and the small file) measures the whole video and sets it to −14 LUFS, the level those platforms play
+at, so it isn't turned down or left quieter than the videos around it; the dialog says afterwards
+how loud it was and by how much it changed.
 
 **Mixer.** The **Mixer** tab has a strip for the main track's sound, one for each sound lane and
 one for the Mix (everything, as exported): volume and pan, Mute and Solo, and a level meter that

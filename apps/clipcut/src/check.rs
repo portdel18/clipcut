@@ -142,14 +142,43 @@ fn decode(p: &MediaProbe) -> Decode {
     })
 }
 
-/// The player at work on `p`'s clip on the timeline (`span`, seconds): up to 2 seconds of its
-/// middle drawn as playback draws it (draft, every `render_step`-th frame, 3 workers). Returns the
-/// pictures drawn a second and the pictures a second the player shows there.
-fn player(feed: &FrameFeed, span: (f64, f64)) -> (f64, f64) {
+/// The player at work on a clip, as [`player`] times it.
+struct Played {
+    /// The first picture: from wherever the decoder was, usually back to a keyframe, ms.
+    start_ms: f64,
+    /// Pictures drawn a second with the player's 3 workers once started, and with one worker in order.
+    pps: f64,
+    in_order: f64,
+    /// Pictures a second the player shows there.
+    shown: f64,
+    /// Drawing one picture the decoder already has (the colour conversion and the rest), ms.
+    draw_ms: f64,
+    /// The same on the processor, when the player draws on the graphics card.
+    draw_cpu_ms: Option<f64>,
+    /// Pictures the 3 workers drew on the graphics card and on the processor.
+    by: (u64, u64),
+    /// What the decoders did meanwhile.
+    gop: filmcraft_codecs::GopStats,
+    hw: filmcraft_codecs::hw::HwStats,
+}
+
+/// The player at work on `p`'s clip on the timeline (`span`, seconds): its first picture (playback
+/// starting there), then up to 2 seconds of its middle drawn as playback draws it (draft, every
+/// `render_step`-th frame, 3 workers), then a second of it by one worker in order, and one picture
+/// drawn again from the decoder's cache. The start is timed apart: in 0.4.12 the jump back to a
+/// keyframe (about a second on 4K 60) was most of the 3 workers' time, so they read as slower
+/// than one worker.
+fn player(feed: &FrameFeed, span: (f64, f64)) -> Played {
     let (start, end) = span;
     let t0 = start.max((start + end) / 2.0 - 1.0);
     let step = crate::ahead::render_step(1.0, feed.fps());
     let (first, last) = (feed.frame_at(t0), feed.frame_at(end.min(t0 + 2.0)));
+    let t = Instant::now();
+    let _ = feed.render(first, true);
+    let start_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let first = first + step;
+    let (gop0, hw0) = (filmcraft_codecs::gop_stats(), filmcraft_codecs::hw::hw_stats());
+    let by0 = clipcut_core::drawn_counts();
     let next = std::sync::atomic::AtomicI64::new(first);
     let drawn = std::sync::atomic::AtomicU32::new(0);
     let t = Instant::now();
@@ -168,8 +197,87 @@ fn player(feed: &FrameFeed, span: (f64, f64)) -> (f64, f64) {
             });
         }
     });
-    let shown = feed.fps() / step as f64;
-    (f64::from(drawn.into_inner()) / t.elapsed().as_secs_f64().max(1e-6), shown)
+    let pps = f64::from(drawn.into_inner()) / t.elapsed().as_secs_f64().max(1e-6);
+    let (gop1, hw1) = (filmcraft_codecs::gop_stats(), filmcraft_codecs::hw::hw_stats());
+    let by1 = clipcut_core::drawn_counts();
+    let by = (by1.0.saturating_sub(by0.0), by1.1.saturating_sub(by0.1));
+    // one worker, in order, from where the workers left off (back to the start when that is the end)
+    let from = if last + 30 * step <= feed.frame_at(end) { last } else { first };
+    let t = Instant::now();
+    let mut n = 0u32;
+    for k in (from..from + 30 * step).step_by(usize::try_from(step).unwrap_or(1).max(1)) {
+        if t.elapsed() > Duration::from_secs(10) {
+            break;
+        }
+        if feed.render(k, true).is_ok() {
+            n += 1;
+        }
+    }
+    let in_order = f64::from(n) / t.elapsed().as_secs_f64().max(1e-6);
+    // the same picture again: the decoder has it, so this is the drawing alone
+    let again = from + (i64::from(n.max(1)) - 1) * step;
+    let t = Instant::now();
+    let tries = 5;
+    for _ in 0..tries {
+        let _ = feed.render(again, true);
+    }
+    let draw_ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(tries);
+    // and on the processor, when the graphics card drew it
+    let draw_cpu_ms = (by.0 > 0 && clipcut_core::gpu_drawing()).then(|| {
+        clipcut_core::set_gpu_drawing(false);
+        let t = Instant::now();
+        for _ in 0..tries {
+            let _ = feed.render(again, true);
+        }
+        clipcut_core::set_gpu_drawing(true);
+        t.elapsed().as_secs_f64() * 1000.0 / f64::from(tries)
+    });
+    let gop = filmcraft_codecs::GopStats {
+        hits: gop1.hits.saturating_sub(gop0.hits),
+        misses: gop1.misses.saturating_sub(gop0.misses),
+        seeks: gop1.seeks.saturating_sub(gop0.seeks),
+        decoded: gop1.decoded.saturating_sub(gop0.decoded),
+        evicted: gop1.evicted.saturating_sub(gop0.evicted),
+        decode_ns: gop1.decode_ns.saturating_sub(gop0.decode_ns),
+        skipped: gop1.skipped.saturating_sub(gop0.skipped),
+        draft: gop1.draft.saturating_sub(gop0.draft),
+        frames: gop1.frames.saturating_sub(gop0.frames),
+    };
+    let hw = filmcraft_codecs::hw::HwStats {
+        frames: hw1.frames.saturating_sub(hw0.frames),
+        sessions: hw1.sessions.saturating_sub(hw0.sessions),
+        declined: hw1.declined.saturating_sub(hw0.declined),
+        fallbacks: hw1.fallbacks.saturating_sub(hw0.fallbacks),
+    };
+    Played { start_ms, pps, in_order, shown: feed.fps() / step as f64, draw_ms, draw_cpu_ms, by, gop, hw }
+}
+
+/// The player's numbers in the report: what drew, what decoded, how.
+fn played_words(p: &Played) -> String {
+    let g = &p.gop;
+    let per = if g.decoded > 0 { g.decode_ns as f64 / 1e6 / g.decoded as f64 } else { 0.0 };
+    format!(
+        "starting {:.0} ms, then {:.1} pictures a second drawn, {:.0} shown ({} on the graphics card, {} on the processor); one worker in order {:.1}; drawing alone {:.0} ms a picture{}\n  while playing: {} pictures decoded ({:.1} ms each, {} by the graphics card), {} seeks, {} of {} requests from the cache, {} draft, {} evicted, {} new hardware decoders, {} turned down, {} fell back to the processor",
+        p.start_ms,
+        p.pps,
+        p.shown,
+        p.by.0,
+        p.by.1,
+        p.in_order,
+        p.draw_ms,
+        p.draw_cpu_ms.map(|ms| format!(" ({ms:.0} ms on the processor)")).unwrap_or_default(),
+        g.decoded,
+        per,
+        p.hw.frames,
+        g.seeks,
+        g.hits,
+        g.hits + g.misses,
+        g.draft,
+        g.evicted,
+        p.hw.sessions,
+        p.hw.declined,
+        p.hw.fallbacks,
+    )
 }
 
 fn colour_words(p: &MediaProbe) -> String {
@@ -253,16 +361,16 @@ pub fn run(probes: &[MediaProbe], caps: Option<&str>, version: &str, feed: Optio
             None => findings.push("Drive: ClipCut couldn't read the file to measure it.".into()),
         }
         // the player as a whole: decoding, the colour conversion (HDR to normal) and drawing
-        match drawn {
-            Some((pps, shown)) => {
+        match drawn.as_ref().map(|p| (p.pps, p.shown, p.start_ms)) {
+            Some((pps, shown, start)) => {
                 let keeps_up = pps >= shown * 0.95;
                 if ok && !keeps_up {
                     findings.push(format!(
-                        "Player: draws {pps:.0} pictures a second where it shows {shown:.0}: decoding and the drive keep up, so drawing the picture (and its HDR colour) is what slows it."
+                        "Player: once started ({start:.0} ms for the first picture), draws {pps:.0} pictures a second where it shows {shown:.0}: decoding and the drive keep up, so drawing the picture (and its HDR colour) is what slows it."
                     ));
                 } else {
                     findings.push(format!(
-                        "Player: draws {pps:.0} pictures a second where it shows {shown:.0}{}",
+                        "Player: once started ({start:.0} ms for the first picture), draws {pps:.0} pictures a second where it shows {shown:.0}{}",
                         if keeps_up { ", so it plays smoothly." } else { "." }
                     ));
                 }
@@ -282,7 +390,7 @@ pub fn run(probes: &[MediaProbe], caps: Option<&str>, version: &str, feed: Optio
             d.by_gpu,
             d.error.as_ref().map(|e| format!(", error: {e}")).unwrap_or_default(),
             disk.map(|(s, j)| format!("{s:.0} MB/s, {j:.1} ms a jump")).unwrap_or_else(|| "not measured".into()),
-            drawn.map(|(d, s)| format!("{d:.1} pictures a second drawn, {s:.0} shown")).unwrap_or_else(|| "not timed".into()),
+            drawn.as_ref().map(played_words).unwrap_or_else(|| "not timed".into()),
         );
         if !notes.is_empty() {
             text += &format!("  decoder notes: {}\n", notes.join(" | "));
@@ -345,9 +453,28 @@ mod tests {
             "{}",
             r.text
         );
-        assert!(v.findings.iter().any(|f| f.starts_with("Player: draws")), "{v:?}");
-        assert!(r.text.contains("pictures a second drawn, 30 shown"), "{}", r.text);
+        assert!(v.findings.iter().any(|f| f.starts_with("Player: once started")), "{v:?}");
+        assert!(r.text.contains("starting ") && r.text.contains("pictures a second drawn, 30 shown"), "{}", r.text);
+        // what decoded the player's pictures and how long drawing alone takes
+        assert!(
+            r.text.contains("one worker in order") && r.text.contains("drawing alone") && r.text.contains("while playing:") && r.text.contains("seeks"),
+            "{}",
+            r.text
+        );
         assert!(run(&[], None, "0.4.6", None).text.contains("No videos"));
+    }
+
+    /// Check playback on a clip of your own: `CHECK_CLIP=clip.mp4 cargo test -p clipcut --bin
+    /// clipcut check_a_clip -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn check_a_clip() {
+        let Ok(path) = std::env::var("CHECK_CLIP") else { return };
+        let mut s = clipcut_core::Studio::new();
+        s.add_clip(&path).unwrap();
+        let feed = s.frame_feed(960, "auto").ok();
+        eprintln!("{}", run(&s.media_probes(8), None, "test", feed.as_ref()).text);
+        eprintln!("{}", clipcut_core::colour_check(&s.media_probes(8), feed.as_ref(), "test").text);
     }
 
     #[test]

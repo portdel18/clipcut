@@ -93,6 +93,22 @@ pub enum TrimMode {
 /// `links` maps old link groups to the new group for right-hand pieces (so linked partners split
 /// in the same operation stay linked to each other).
 pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<ClipId> {
+    let (old_id, new_id) = split_track_item(track, t, ctx, links)?;
+    // transitions: those after the cut that referenced the left piece now reference the right one;
+    // a transition spanning the cut on this clip's interior is removed.
+    track
+        .transitions
+        .retain(|tr| !(tr.start < t && t < tr.end() && (tr.from == Some(old_id) || tr.to == Some(old_id)) && !(tr.from.is_some() && tr.to.is_some())));
+    for tr in &mut track.transitions {
+        if tr.start >= t && tr.from == Some(old_id) {
+            tr.from = Some(new_id);
+        }
+    }
+    Some(new_id)
+}
+
+/// Split the clip and its link group. The caller places any transitions on the resulting edges.
+fn split_track_item(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<(ClipId, ClipId)> {
     let idx = track.items.iter().position(|i| i.start < t && t < i.end())?;
     let left = &mut track.items[idx];
     let mut right = left.clone();
@@ -103,7 +119,8 @@ pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut
     right.start = t;
     right.duration -= cut;
     if !right.reverse && right.frame_hold.is_none() {
-        right.source_in += Tick((cut.0 as f64 * right.speed.abs()).round() as i64);
+        // a speed ramp carries on where it was ([`TrackItem::media_after_start`])
+        right.source_in = right.media_after_start(cut);
     } else if right.reverse {
         // reversed: the left piece now shows the later media; keep content continuous
         let left_ref = &mut track.items[idx];
@@ -116,19 +133,9 @@ pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut
         let nl = *links.entry(l).or_insert_with(|| ctx.alloc());
         right.link = Some(nl);
     }
-    // transitions: those after the cut that referenced the left piece now reference the right one;
-    // a transition spanning the cut on this clip's interior is removed.
     let old_id = track.items[idx].id;
-    track
-        .transitions
-        .retain(|tr| !(tr.start < t && t < tr.end() && (tr.from == Some(old_id) || tr.to == Some(old_id)) && !(tr.from.is_some() && tr.to.is_some())));
-    for tr in &mut track.transitions {
-        if tr.start >= t && tr.from == Some(old_id) {
-            tr.from = Some(new_id);
-        }
-    }
     track.items.insert(idx + 1, right);
-    Some(new_id)
+    Some((old_id, new_id))
 }
 
 /// Remove all material in `range` on a track (splitting items at the boundaries).
@@ -529,6 +536,22 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
 
 /// Close the gap containing `t` on a track (Ripple Delete on a gap).
 pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
+    let gap = closable_gap(seq, track, t)?;
+    let mut work = seq.clone();
+    for tr in work.all_tracks_mut() {
+        if tr.locked || (tr.id != track && !tr.sync_lock) {
+            continue;
+        }
+        shift_track_from(tr, gap.end(), -gap.duration);
+    }
+    *seq = work;
+    Ok(())
+}
+
+/// The gap on `track` at `t` that [`close_gap`] would close, or why it can't (a locked track, no
+/// gap there, a sync-locked track with a clip in the way). Changes nothing, so menus can grey out
+/// Ripple Delete on a gap that won't close (#2960), as Premiere Pro does.
+pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
     if tr.locked {
         // the other tracks would move while this one stayed put
@@ -540,23 +563,10 @@ pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
     let prev_end = tr.items.iter().filter(|i| i.end() <= t).map(|i| i.end()).max().unwrap_or(Tick::ZERO);
     let next_start = tr.items.iter().filter(|i| i.start > t).map(|i| i.start).min().ok_or(EditError::Nothing)?;
     let gap = TimeRange::from_bounds(prev_end, next_start);
-    let mut work = seq.clone();
-    for tr in work.all_tracks_mut() {
-        if tr.locked {
-            continue;
-        }
-        if tr.id != track {
-            if !tr.sync_lock {
-                continue;
-            }
-            if !track_range_empty(tr, gap) {
-                return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
-            }
-        }
-        shift_track_from(tr, gap.end(), -gap.duration);
+    if let Some(tr) = seq.all_tracks().find(|tr| tr.id != track && !tr.locked && tr.sync_lock && !track_range_empty(tr, gap)) {
+        return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
     }
-    *seq = work;
-    Ok(())
+    Ok(gap)
 }
 
 /// Move items by (track, time) offsets with overwrite (default drag) or insert (Cmd-drag) semantics.
@@ -775,7 +785,7 @@ pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
     match edge {
         Edge::In => {
             if !it.reverse && it.frame_hold.is_none() {
-                it.source_in += src_of(d, speed);
+                it.source_in = it.media_after_start(d);
             }
             it.duration -= d;
             if move_start {
@@ -1004,7 +1014,7 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
         r.start += d;
         r.duration -= d;
         if !r.reverse {
-            r.source_in += src_of(d, rs);
+            r.source_in = if r.frame_hold.is_none() { r.media_after_start(d) } else { r.source_in + src_of(d, rs) };
         }
     }
     transitions_follow_cuts(&before, seq);
@@ -1084,7 +1094,7 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
         ni.start += d;
         ni.duration -= d;
         if !n.reverse {
-            ni.source_in += src_of(d, n.speed);
+            ni.source_in = if n.frame_hold.is_none() { n.media_after_start(d) } else { ni.source_in + src_of(d, n.speed) };
         }
     }
     let me = t.item_mut(clip).ok_or(EditError::NoItem(clip))?;

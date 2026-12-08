@@ -40,6 +40,9 @@ pub struct ClipProps {
     pub opacity: Option<f64>,
     /// Percent: 100 plays at normal speed.
     pub speed: f64,
+    /// A speed curve: points `[place in the clip's footage (0…1), speed (1 = normal)]`, empty for
+    /// none (see `ramps.rs`).
+    pub ramp: Vec<[f64; 2]>,
     /// Plays backwards.
     pub reverse: bool,
     /// A still of one frame (a freeze).
@@ -51,6 +54,8 @@ pub struct ClipProps {
     pub key: Option<crate::key::KeyView>,
     /// Picture clips: their own picture behind them, filling the frame, when they have it.
     pub fill: Option<crate::fill::FillView>,
+    /// Video and picture clips: their crop, flips and blur.
+    pub framing: Option<crate::framing::FramingView>,
 }
 
 /// A text clip's words and look (its first text layer).
@@ -127,7 +132,13 @@ pub(crate) fn clip_props(s: &filmcraft_engine::Session, q: &Sequence, track: &Tr
 
 /// [`clip_props`] with animated properties as they are at media time `at`.
 pub(crate) fn clip_props_at(s: &filmcraft_engine::Session, q: &Sequence, track: &Track, i: &TrackItem, at: Tick) -> (&'static str, ClipProps) {
-    let mut p = ClipProps { speed: (i.speed.abs() * 100.0 * 100.0).round() / 100.0, reverse: i.reverse, freeze: i.frame_hold.is_some(), ..Default::default() };
+    let mut p = ClipProps {
+        speed: (i.speed.abs() * 100.0 * 100.0).round() / 100.0,
+        ramp: crate::ramps::ramp_of(i),
+        reverse: i.reverse,
+        freeze: i.frame_hold.is_some(),
+        ..Default::default()
+    };
     if track.kind == TrackKind::Audio {
         p.volume_db = Some(float_at(effect(i, "volume"), "level", at).unwrap_or(0.0));
         p.ducking = crate::ducking::ducking_of(i);
@@ -163,6 +174,9 @@ pub(crate) fn clip_props_at(s: &filmcraft_engine::Session, q: &Sequence, track: 
     p.colour = crate::colour::colour_of(&i.effects);
     p.key = crate::key::key_of(i);
     p.fill = crate::fill::fill_of(i);
+    if kind != "text" {
+        p.framing = Some(crate::framing::framing_of(i));
+    }
     if kind == "text" {
         let l = effect(i, filmcraft_project::graphic::TEXT_LAYER);
         let style = text(l, "font_style").to_ascii_lowercase();
@@ -305,6 +319,8 @@ impl Studio {
             if let Some(speed) = num(p, "speed")? {
                 let speed = speed.clamp(10.0, 1000.0);
                 let main = self.on_main(clip);
+                // one speed all along: a speed curve gives way to it
+                self.drop_ramps(&[clip])?;
                 self.session.execute("clip.speedDuration", json!({"clips": [clip], "speed": speed, "ripple": main})).map_err(engine)?;
                 self.fit_pitch(&[clip])?;
                 if main {
@@ -466,15 +482,16 @@ impl Studio {
         builtin.iter().map(|s| s.to_string()).chain(v).collect()
     }
 
-    /// A reader of media `item`'s sound, for drawing its waveform on another thread.
-    pub fn peaks(&self, item: u64) -> Result<Peaks> {
+    /// A reader of media `item`'s sound (its sound track `track`, 0 for the first), for drawing
+    /// its waveform on another thread.
+    pub fn peaks(&self, item: u64, track: usize) -> Result<Peaks> {
         let id = filmcraft_project::ItemId(item);
         let it = self.session.project.item(id).ok_or_else(|| Error::Invalid(format!("there is no media {item}")))?;
         if !it.has_audio() {
             return Err(Error::Invalid(format!("{} has no sound", it.name)));
         }
         let src = self.session.source(id).ok_or_else(|| Error::Engine(format!("{} couldn't be opened", it.name)))?;
-        Ok(Peaks { src, duration: it.duration() })
+        Ok(Peaks { src, duration: it.duration(), track })
     }
 }
 
@@ -497,6 +514,7 @@ fn label_for(key: &str) -> &'static str {
 pub struct Peaks {
     src: filmcraft_media::SharedSource,
     duration: Tick,
+    track: usize,
 }
 
 /// Waveform resolution: peaks per second.
@@ -513,7 +531,7 @@ impl Peaks {
         let block = per * 200;
         let mut at: i64 = 0;
         while out.len() < n {
-            let Ok(buf) = self.src.audio(at, block, RATE) else { break };
+            let Ok(buf) = self.src.audio_stream(self.track, at, block, RATE) else { break };
             let len = buf.channels.first().map_or(0, Vec::len);
             if len == 0 {
                 break;

@@ -11,14 +11,14 @@
   <header class="top">
     <button class="brand" id="about-btn" title="About ClipCut and updates"><img src="logo.png" alt="" width="22" height="22"><span>ClipCut</span></button>
     <div class="project">
-      <span class="title" id="project-name">Untitled</span>
+      <button class="title" id="project-name" title="Rename, Save as…">Untitled</button>
       <span class="save-state" id="save-state" aria-live="polite"></span>
     </div>
     <div class="top-actions">
       <button class="btn update" id="update-btn" hidden title="A newer ClipCut is ready to install">Update</button>
       <button class="tool keys-btn" id="keys-btn" data-tip="Keyboard shortcuts: see and change the keys" data-keys="shortcuts" aria-label="Keyboard shortcuts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M6 14h1M9 14h6M16.5 14h1"/></svg></button>
       <button class="btn" id="new-btn" data-tip="Start a new project" data-keys="new">New</button>
-      <button class="btn" id="open-btn" data-tip="Open a saved project" data-keys="open">Open</button>
+      <button class="btn" id="open-btn" data-tip="All your projects" data-keys="projects">Projects</button>
       <button class="btn primary" id="export-btn" disabled data-tip="Export" data-keys="export">Export</button>
     </div>
   </header>
@@ -39,6 +39,8 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16M12 4v16M18 4v16"/><rect x="4" y="13" width="4" height="3" rx="1"/><rect x="10" y="7" width="4" height="3" rx="1"/><rect x="16" y="11" width="4" height="3" rx="1"/></svg><span>Mixer</span></button>
       <button class="rail-tab" role="tab" id="tab-captions" aria-selected="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14h4M13 14h4M7 11h10"/></svg><span>Captions</span></button>
+      <button class="rail-tab" role="tab" id="tab-markers" aria-selected="false" title="Markers with notes, and YouTube chapters">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4"/><path d="M6 4h11l-2.5 4L17 12H6"/></svg><span>Markers</span></button>
       <button class="rail-tab" role="tab" id="tab-graphics" aria-selected="false" title="Lower thirds, maps, numbers, timelines and more, made with Clip Studio">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="13" height="5" rx="1"/><path d="M3 10h18M3 6h9"/></svg><span>Graphics</span></button>
     </nav>
@@ -51,15 +53,21 @@
       </button>
       <div class="media-list" id="media-list"></div>
       <div class="proxies" id="proxies" hidden>
+        <h3>Smooth playback</h3>
         <div class="proxy-row">
           <button class="btn" id="proxy-make" title="Make small copies of the videos for smooth playback. Exports always use the originals.">Make proxies</button>
           <label class="check" title="Play from the small copies where clips have them (exports always use the originals)"><input type="checkbox" id="proxy-use"> Use for playback</label>
         </div>
-        <button class="btn" id="proxy-check" title="Tests each video on this computer: which part decodes it (graphics card or processor) and why, how fast, and how fast its drive reads it">Check playback</button>
         <label class="check" title="4K and 60 fps videos get a proxy by themselves when you add them, one at a time, each used as soon as it is made"><input type="checkbox" id="proxy-auto"> Make them by themselves for 4K and 60 fps videos</label>
+        <label class="check" id="gpu-draw-row" title="The graphics card draws the player's pictures (colour, effects, layers), as it does for exports. Turn it off if playback is slower with it." hidden><input type="checkbox" id="gpu-draw"> Draw the player on the graphics card</label>
         <div class="bar" id="proxy-bar" hidden><div></div></div>
         <p class="hint" id="proxy-note"></p>
         <p class="hint warn" id="proxy-hevc" hidden>This computer's graphics card can't play HEVC (H.265) video, which phones record in, so it plays slowly. Install Microsoft's HEVC Video Extensions from the Microsoft Store, then restart ClipCut. The proxies play smoothly meanwhile.</p>
+        <div class="checks" title="Reports to copy when playback or colour don't look right on this computer">
+          <span>Check this computer:</span>
+          <button class="btn small" id="proxy-check" title="Tests each video on this computer: which part decodes it (graphics card or processor) and why, how fast, and how fast its drive reads it">Playback</button>
+          <button class="btn small" id="colour-check" title="Measures how saturated each video's footage is, as a standard conversion to normal video shows it, and as the player shows it, with a report to copy">Colour</button>
+        </div>
       </div>
       <p class="hint">Drag a card onto the main track to put it between clips, or above it to lay it over them as an overlay. Press + to add it at the end.</p>
     </section>
@@ -72,6 +80,32 @@
       </button>
       <div class="media-list sounds" id="audio-list"></div>
       <p class="hint">Sound sits on its own lane and stays where you put it when the main track changes. Select it to set its volume and fades.</p>
+      <h2 class="sub">Voiceover</h2>
+      <div class="vo props">
+        <textarea id="vo-text" rows="4" placeholder="Type what the voice says. [pause 1s] adds a pause." aria-label="What the voice says"></textarea>
+        <label class="prop wide"><span>Voice</span><select id="vo-voice"></select></label>
+        <label class="prop wide"><span>Speed</span><select id="vo-pace"><option value="0.85">Slower</option><option value="1" selected>Normal</option><option value="1.15">Faster</option><option value="1.3">Fast</option></select></label>
+        <p class="hint" id="vo-note"></p>
+        <div class="vo-get" id="vo-get" hidden>
+          <button class="btn" id="vo-download">Download natural voices</button>
+          <div class="bar" id="vo-bar-wrap" hidden><div id="vo-bar"></div></div>
+        </div>
+        <div class="vo-actions">
+          <button class="btn" id="vo-listen">Listen</button>
+          <button class="btn primary" id="vo-add">Add at the playhead</button>
+        </div>
+      </div>
+    </section>
+    <section class="panel" id="panel-markers" role="tabpanel" aria-labelledby="tab-markers" hidden>
+      <h2>Markers</h2>
+      <p class="meta">Mark a moment and write a note: press <kbd data-keys="marker">M</kbd> while it plays or stops there. Markers stay on their footage when you edit.</p>
+      <button class="btn primary" id="mk-add">Add a marker at the playhead</button>
+      <ul class="mk-list" id="mk-list"></ul>
+      <h3>YouTube chapters</h3>
+      <p class="meta">Each marker with a name is a chapter. Paste them into the video's description.</p>
+      <button class="btn" id="mk-chapters">Copy as YouTube chapters</button>
+      <ul class="mk-problems" id="mk-problems"></ul>
+      <textarea id="mk-chapters-text" class="mk-chapters-text" readonly hidden aria-label="YouTube chapters"></textarea>
     </section>
     <section class="panel" id="panel-captions" role="tabpanel" aria-labelledby="tab-captions" hidden>
       <h2>Captions</h2>
@@ -99,6 +133,10 @@
       <div class="cap-tools" id="cap-tools" hidden>
         <h3>Look</h3>
         <div class="text-styles" id="cap-styles"></div>
+        <div class="cap-save" title="Keep the captions' look below as a style of your own, for any project">
+          <input type="text" id="cap-save-name" maxlength="40" placeholder="Name this look" aria-label="Name of the caption style">
+          <button class="btn small" id="cap-save">Save style</button>
+        </div>
         <div class="cap-style" id="cap-style-form"></div>
         <label class="check"><input type="checkbox" id="cap-on"> Show captions (they're burnt into exports)</label>
         <h3>Clean up the speech</h3>
@@ -231,6 +269,7 @@
       <span class="sep" aria-hidden="true"></span>
       <button class="tool" id="split-btn" disabled data-tip="Split at the playhead" data-keys="split" aria-label="Split"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18"/><path d="M8 7H4v10h4M16 7h4v10h-4"/></svg></button>
       <button class="tool" id="freeze-btn" disabled data-tip="Freeze the frame at the playhead for 3 seconds" data-keys="freeze" aria-label="Freeze frame"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M12 8v8M8.5 10l7 4M15.5 10l-7 4"/></svg></button>
+      <button class="tool" id="marker-btn" disabled data-tip="Add a marker with a note at the playhead" data-keys="marker" aria-label="Add marker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4"/><path d="M6 4h11l-2.5 4L17 12H6"/></svg></button>
       <button class="tool" id="delleft-btn" disabled data-tip="Delete to the left of the playhead" data-keys="delleft" aria-label="Delete left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 4v16"/><path d="M4 8h8v8H4z" stroke-dasharray="2 2"/><path d="M6 10l4 4M10 10l-4 4"/></svg></button>
       <button class="tool" id="delright-btn" disabled data-tip="Delete to the right of the playhead" data-keys="delright" aria-label="Delete right"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v16"/><path d="M12 8h8v8h-8z" stroke-dasharray="2 2"/><path d="M14 10l4 4M18 10l-4 4"/></svg></button>
       <button class="tool" id="delete-btn" disabled data-tip="Delete the selected clips; the gap closes" data-keys="delete" aria-label="Delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
@@ -314,6 +353,9 @@
   <h2 id="export-pick-title">Export</h2>
   <div class="choices" id="export-choices" role="radiogroup" aria-label="Where the video goes"></div>
   <p class="meta" id="export-note"></p>
+  <label class="prop wide format-row" id="export-format-row" hidden><span>Video</span><select id="export-format"></select></label>
+  <p class="hint" id="export-format-note" hidden></p>
+  <label class="check loud-row" id="export-loud-row"><input type="checkbox" id="export-loud"><span>Even out the loudness <span class="hint">−14 LUFS, as TikTok, Reels, Shorts and YouTube play it</span></span></label>
   <div class="dlg-actions">
     <button class="btn" id="export-pick-cancel">Cancel</button>
     <button class="btn primary" id="export-go">Export…</button>
@@ -329,6 +371,14 @@
   </div>
 </dialog>
 
+<dialog class="dlg" id="scene-dlg" aria-labelledby="scene-title">
+  <h2 id="scene-title">Finding scene changes</h2>
+  <div class="bar"><div id="scene-bar"></div></div>
+  <p class="meta" id="scene-meta">Looking at every frame of the clip…</p>
+  <div class="dlg-actions">
+    <button class="btn" id="scene-cancel">Stop</button>
+  </div>
+</dialog>
 <dialog class="dlg" id="export-dlg" aria-labelledby="export-title">
   <h2 id="export-title">Exporting</h2>
   <p class="path" id="export-path"></p>
@@ -349,6 +399,20 @@
     <span class="meta" id="graphics-note">Made with Clip Studio. <b>Add to video</b> puts the graphic on a lane at the playhead.</span>
   </header>
   <iframe id="graphics-frame" title="Graphics (Clip Studio)"></iframe>
+</section>
+<section class="home" id="home" aria-label="Projects" hidden>
+  <header class="home-bar">
+    <img src="logo.png" alt="" width="22" height="22"><strong>ClipCut</strong>
+    <span class="grow"></span>
+    <button class="btn" id="home-open" title="Open a project saved somewhere else">Open from elsewhere…</button>
+    <button class="btn" id="home-back" title="Back to the project you were editing (Esc)" hidden>Back to editing</button>
+  </header>
+  <div class="home-body">
+    <button class="home-new" id="home-new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><strong>New project</strong><span>Start with an empty timeline, then import or drop your videos</span></button>
+    <h2>Projects</h2>
+    <div class="home-grid" id="home-grid" role="list"></div>
+    <p class="hint" id="home-empty" hidden>Your projects show here. ClipCut keeps them in Documents\ClipCut.</p>
+  </div>
 </section>
 <script src="cs-shim.js"></script>
 <script src="graphics/js/platforms.js"></script>
