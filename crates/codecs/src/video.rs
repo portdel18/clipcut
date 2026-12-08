@@ -14,12 +14,14 @@ pub struct DecodedFrame {
     pub draft: bool,
 }
 
-/// The pictures playback will ask for ([`VideoDecoder::set_keep`]): every `every`-th frame,
-/// counted from the picture at `at`, frames being `frame` pts units apart. A video played at 30
-/// pictures a second shows every other frame of a 60 fps one; the frames in between are only
-/// decoded on the way.
+/// The pictures anyone will ask for ([`VideoDecoder::set_keep`]): none before `from` (the run-up
+/// from a sync sample to a wanted picture far into its GOP), then every `every`-th frame, counted
+/// from the picture at `at`, frames being `frame` pts units apart. A video played at 30 pictures a
+/// second shows every other frame of a 60 fps one; the frames in between are only decoded on the
+/// way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keep {
+    pub from: i64,
     pub at: i64,
     pub frame: i64,
     pub every: i64,
@@ -29,6 +31,9 @@ impl Keep {
     /// Whether the picture at `pts` is one playback will ask for (frames counted to the nearest,
     /// so uneven phone timestamps count right).
     pub fn wants(&self, pts: i64) -> bool {
+        if pts < self.from {
+            return false;
+        }
         if self.frame <= 0 || self.every <= 1 {
             return true;
         }

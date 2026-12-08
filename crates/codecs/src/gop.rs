@@ -235,6 +235,9 @@ struct State {
     /// Samples before this one were fed to the running decoder in draft mode: their pictures come
     /// out draft (or left out), so an exact request for one doesn't carry on from it.
     draft_to: usize,
+    /// Pictures before this presentation time were left out of a run-up ([`run_up_from`]): a
+    /// request for one of them starts again rather than wait for a picture that won't come.
+    left_before: i64,
 }
 
 /// Draft requests [`keep_for`] looks back over.
@@ -270,7 +273,46 @@ fn keep_for(requests: &VecDeque<i64>, s: &dyn VideoSamples, i: usize) -> Option<
     };
     let every = requests.iter().fold(0u128, |g, &p| gcd(g, frames_from_want(p)));
     let every = i64::try_from(every).ok().filter(|e| (2..=KEEP_MOST).contains(e))?;
-    Some(Keep { at: want, frame, every })
+    Some(Keep { from: i64::MIN, at: want, frame, every })
+}
+
+/// Whether the running decoder can carry on to sample `i` (sync sample `key`, picture
+/// `want_pts`) of `n`: it has passed `key` and either has not reached `i` yet or has been fed it
+/// without handing its picture back yet (a frame-threaded decoder holds many in flight).
+fn continues(st: &State, n: usize, key: usize, i: usize, want_pts: i64, draft: bool) -> bool {
+    let running = st.next != usize::MAX && st.next <= n && st.start <= key;
+    // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
+    // playback wants those frames anyway.
+    let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
+    // An exact request for a sample already fed in draft mode starts again: its picture comes
+    // out draft (or not at all), so carrying on would hand back the nearest exact one before it
+    // (a paused frame one off from where playback stopped). One a run-up left out starts again
+    // too.
+    running
+        && (st.next > key || near)
+        && (i >= st.next || (st.start <= i && want_pts > st.out_max && want_pts >= st.left_before && (draft || i >= st.draft_to)))
+}
+
+/// How many samples ahead of the running decoder a scrub request still decodes on to
+/// ([`GopCache::scrub_frame`]): a slow drag forward shows every picture.
+const SCRUB_REACH: usize = 8;
+
+/// Samples before a wanted one whose pictures a run-up still reads back: stepping back frame by
+/// frame after a seek finds them cached (a quarter of a second at 60 fps).
+const RUN_UP_KEPT: usize = 15;
+
+/// The presentation time before which a decoder at sample `next` running up to sample `i` need
+/// not hand pictures back: those more than [`RUN_UP_KEPT`] samples before `i` are decoded only
+/// because later ones refer to them. A hardware decoder copies each picture it hands back out
+/// of the graphics card and converts it (about 9 ms at 4K), so a seek 3.5 s into a 4 s GOP at
+/// 60 fps spent 2 s on 210 pictures nobody looks at. `i64::MIN` (all of them) for a short run.
+fn run_up_from(s: &dyn VideoSamples, next: usize, i: usize) -> i64 {
+    let first = i.saturating_sub(RUN_UP_KEPT);
+    if next == usize::MAX || first <= next {
+        return i64::MIN;
+    }
+    // with reordering, the earliest presentation time among the last samples before `i`
+    (first..=i).map(|k| s.pts(k)).min().unwrap_or(i64::MIN)
 }
 
 fn gcd(a: u128, b: u128) -> u128 {
@@ -759,6 +801,7 @@ impl GopCache {
                 raw: Default::default(),
                 requests: VecDeque::new(),
                 draft_to: 0,
+                left_before: i64::MIN,
                 bytes: 0,
                 last_used: Instant::now(),
                 pin: i64::MIN,
@@ -1036,7 +1079,63 @@ impl GopCache {
         }
         // with the lock held: see `isolated`
         let st = &mut *st;
+        if filmcraft_media::cancel::scrub()
+            && let Some(t) = isolated(|| self.scrub_frame(st, s, i, want_pts, draft)).transpose()
+        {
+            return t;
+        }
         isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
+    }
+
+    /// A stand-in while the playhead is dragged ([`filmcraft_media::cancel::scrub`]), the lock
+    /// held: `None` when the running decoder reaches sample `i` within [`SCRUB_REACH`] samples
+    /// (decoding on is as quick); else the cached picture nearest `want_pts` if it is nearer than
+    /// `i`'s sync sample, else that sync sample's picture alone. The exact frame takes the whole
+    /// run-up from the sync sample, up to seconds of decoding for a 4K long-GOP phone video.
+    fn scrub_frame(&self, st: &mut State, s: &dyn VideoSamples, i: usize, want_pts: i64, draft: bool) -> crate::Result<Option<Taken>> {
+        if continues(st, s.count(), decode_start(s, i), i, want_pts, draft) && i <= st.next.saturating_add(SCRUB_REACH) {
+            return Ok(None);
+        }
+        let key = random_access_at_or_before(s, decode_start(s, i), |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
+        let reach = want_pts.abs_diff(s.pts(key));
+        let nearest = st
+            .frames
+            .iter()
+            .filter(|(p, _)| draft || !st.drafts.contains(p))
+            .map(|(p, _)| *p)
+            .filter(|p| p.abs_diff(want_pts) <= reach)
+            .min_by_key(|p| p.abs_diff(want_pts));
+        if let Some(p) = nearest {
+            HITS.fetch_add(1, Ordering::Relaxed);
+            return Ok(st.frames.get(&p).map(|f| Taken { pts: p, frame: f.clone(), raw: st.raw.contains(&p), draft: st.drafts.contains(&p) }));
+        }
+        // the sync sample alone: a reset, one sample, a flush (the next request starts again)
+        SEEKS.fetch_add(1, Ordering::Relaxed);
+        let Some(decoder) = st.decoder.as_mut() else {
+            return Err(CodecError::Decode("no video decoder".into()));
+        };
+        decoder.reset();
+        decoder.set_draft(draft);
+        decoder.set_keep(None);
+        let data = s.read(key)?;
+        let mut out = timed(|| decoder.decode(&data, s.pts(key)))?;
+        out.extend(timed(|| decoder.flush()));
+        DECODED.fetch_add(1, Ordering::Relaxed);
+        count_frames(&out);
+        st.next = usize::MAX;
+        st.out_max = i64::MIN;
+        st.draft_to = 0;
+        st.left_before = i64::MIN;
+        let key_pts = s.pts(key);
+        let mut mine: Option<Taken> = None;
+        for d in out {
+            let pts = d.pts;
+            let t = self.store(st, pts, d.frame, d.draft);
+            if mine.as_ref().is_none_or(|m| pts.abs_diff(key_pts) < m.pts.abs_diff(key_pts)) {
+                mine = Some(t);
+            }
+        }
+        mine.map(Some).ok_or_else(|| CodecError::Decode("frame not produced".into()))
     }
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
@@ -1048,14 +1147,7 @@ impl GopCache {
         // (a frame-threaded decoder holds many pictures in flight). Otherwise the frame was
         // evicted or lies in another GOP: restart at the sync sample. A run that started after
         // `key` (at the random-access picture of a wanted leading picture) left the picture out.
-        let running = st.next != usize::MAX && st.next <= n && st.start <= key;
-        // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
-        // playback wants those frames anyway.
-        let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
-        // An exact request for a sample already fed in draft mode starts again: its picture comes
-        // out draft (or not at all), so carrying on would hand back the nearest exact one before it
-        // (a paused frame one off from where playback stopped).
-        let continuing = running && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.out_max && (draft || i >= st.draft_to)));
+        let continuing = continues(st, n, key, i, want_pts, draft);
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
@@ -1066,6 +1158,7 @@ impl GopCache {
             st.start = key;
             st.out_max = i64::MIN;
             st.draft_to = 0;
+            st.left_before = i64::MIN;
         }
         let limit = (i.max(st.next) + 64).min(n);
         let late = late_before.unwrap_or(i64::MIN).min(want_pts);
@@ -1073,8 +1166,15 @@ impl GopCache {
             return Err(CodecError::Decode("no video decoder".into()));
         };
         decoder.set_draft(draft);
-        // the pictures playback won't ask for need not be read back
-        decoder.set_keep(if draft { keep_for(&st.requests, s, i) } else { None });
+        // the pictures nobody will ask for need not be read back: the run-up's, and those draft
+        // playback skips
+        let from = run_up_from(s, st.next, i);
+        st.left_before = st.left_before.max(from);
+        decoder.set_keep(match (if draft { keep_for(&st.requests, s, i) } else { None }, from) {
+            (Some(k), from) => Some(Keep { from, ..k }),
+            (None, i64::MIN) => None,
+            (None, from) => Some(Keep { from, at: 0, frame: 0, every: 1 }),
+        });
         // what this decode produced, kept apart from the cache: eviction may drop the only eligible fallback
         let mut mine: Option<Taken> = None;
         let keep = |mine: &mut Option<Taken>, t: Option<Taken>| {

@@ -175,3 +175,35 @@ fn hevc_video_is_named_hevc() {
     let m = s.timeline().media[0].clone();
     assert_eq!((m.codec.as_str(), m.fps, m.heavy), ("hevc", 60.0, false));
 }
+
+/// Dragging the playhead far into a long GOP (a phone video's keyframes can be seconds apart)
+/// shows a quick picture at once (the keyframe's) instead of decoding the whole run-up; the
+/// exact frame comes when the drag stops.
+#[test]
+fn scrubbing_shows_a_quick_picture_then_the_exact_one() {
+    let Some(ff) = ffmpeg_or_skip("clipcut-core scrub") else { return };
+    let v = fixtures_dir("clipcut-core").join("preview-long-gop.mp4");
+    let made = generate(&v, |tmp| {
+        Command::new(&ff)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=10"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "300", "-keyint_min", "300", "-sc_threshold", "0"])
+            .arg(tmp)
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    let Some(v) = made else { return };
+    let mut s = Studio::new();
+    s.add_clip(v.to_str().unwrap()).unwrap();
+    let key = s.preview_frame(0.0, 640, "auto").unwrap();
+    let t = Instant::now();
+    let quick = filmcraft_media::cancel::with_scrub(true, || s.preview_frame(8.0, 640, "auto")).unwrap();
+    let quick_ms = t.elapsed().as_millis();
+    let t = Instant::now();
+    let exact = s.preview_frame(8.0, 640, "auto").unwrap();
+    eprintln!("scrub picture {quick_ms} ms, exact frame {} ms", t.elapsed().as_millis());
+    assert!(quick.rgba == key.rgba, "the keyframe's picture stands in");
+    assert!(exact.rgba != key.rgba, "the exact frame follows");
+    // dragging on from there decodes on: exact pictures again
+    let on = filmcraft_media::cancel::with_scrub(true, || s.preview_frame(8.1, 640, "auto")).unwrap();
+    assert!(on.rgba == s.preview_frame(8.1, 640, "auto").unwrap().rgba);
+}

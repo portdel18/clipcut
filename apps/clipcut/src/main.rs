@@ -56,9 +56,11 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, St
 }
 
 /// The frame at `seconds`, at most `max_width` wide, as 8 bytes of header (width, height: u32
-/// little-endian) followed by RGBA pixels.
+/// little-endian) followed by RGBA pixels. `scrub` while the playhead is dragged: a picture near
+/// `seconds` that is quick to get stands in (the engine's scrubbing hint), and the page asks
+/// again without it when the drag stops.
 #[tauri::command]
-async fn frame(seconds: f64, max_width: u32, quality: Option<String>, app: tauri::State<'_, App>) -> Result<Response, String> {
+async fn frame(seconds: f64, max_width: u32, quality: Option<String>, scrub: Option<bool>, app: tauri::State<'_, App>) -> Result<Response, String> {
     let (studio, player) = (app.studio.clone(), app.player.clone());
     let quality = quality.unwrap_or_else(|| "auto".into());
     let max_width = max_width.clamp(16, 7680);
@@ -67,7 +69,10 @@ async fn frame(seconds: f64, max_width: u32, quality: Option<String>, app: tauri
         let ahead = lock(&player).ahead().filter(|a| a.max_width == max_width && a.quality == quality);
         let f = match ahead.and_then(|a| a.frame(seconds)) {
             Some(f) => f,
-            None => std::sync::Arc::new(lock(&studio).preview_frame(seconds, max_width, &quality).map_err(|e| e.to_string())?),
+            None => std::sync::Arc::new(
+                filmcraft_media::cancel::with_scrub(scrub == Some(true), || lock(&studio).preview_frame(seconds, max_width, &quality))
+                    .map_err(|e| e.to_string())?,
+            ),
         };
         let mut out = Vec::with_capacity(8 + f.rgba.len());
         out.extend_from_slice(&f.w.to_le_bytes());

@@ -228,7 +228,7 @@ async function show(req) {
     const maxWidth = previewWidth();
     const buf = req.item != null
       ? await invoke('thumb', { item: req.item, seconds: Math.max(0, req.t), maxWidth })
-      : await invoke('frame', { seconds: req.t, maxWidth, quality: req.shuttle && quality() === 'auto' ? 'half' : quality() });
+      : await invoke('frame', { seconds: req.t, maxWidth, quality: req.shuttle && quality() === 'auto' ? 'half' : quality(), scrub: !!req.scrub });
     const img = toImage(buf);
     if (c.width !== img.width || c.height !== img.height) { c.width = img.width; c.height = img.height; }
     c.getContext('2d').putImageData(img, 0, 0);
@@ -241,7 +241,9 @@ async function show(req) {
   }
   drawOverlay();
 }
-const showFrame = t => show({ t });
+/** While the playhead is dragged (`S.scrubbing`) a quick picture near `t` stands in; the drag's
+    end shows the exact one. */
+const showFrame = t => show({ t, scrub: !!(S.scrubbing && S.dragging) });
 
 /* The selected picture's frame in the player, which a drag moves and the wheel scales */
 const visual = c => c && c.props && c.props.x != null;
@@ -4336,8 +4338,12 @@ function scrubFrom(e, deselect) {
   if (!has() || e.button !== 0) return;
   if (deselect && (S.sel.size || S.cut != null)) select([]);
   const at = ev => seek(snapTo(timeAt(ev.clientX), ev, cuts()));
+  S.scrubbing = true;
   at(e);
-  follow(e, at, () => {});
+  follow(e, at, () => {
+    S.scrubbing = false;
+    if (!S.playing) showFrame(S.t);
+  });
 }
 
 /* Clips: click selects (Ctrl or Shift adds), a drag moves (main clips reorder), the edges trim */

@@ -1122,12 +1122,12 @@ fn playback_every_other_frame_leaves_the_others_out_and_any_frame_still_comes() 
 
 #[test]
 fn keep_counts_uneven_timestamps_to_the_nearest_frame() {
-    let k = Keep { at: 1_000_000, frame: 1500, every: 2 };
+    let k = Keep { from: i64::MIN, at: 1_000_000, frame: 1500, every: 2 };
     for (pts, wanted) in [(1_000_000, true), (1_001_480, false), (1_003_020, true), (998_510, false), (997_000, true)] {
         assert_eq!(k.wants(pts), wanted, "{pts}");
     }
-    assert!(Keep { at: 0, frame: 0, every: 2 }.wants(123), "no frame duration: everything");
-    assert!(Keep { at: 0, frame: 1000, every: 1 }.wants(1000));
+    assert!(Keep { from: i64::MIN, at: 0, frame: 0, every: 2 }.wants(123), "no frame duration: everything");
+    assert!(Keep { from: i64::MIN, at: 0, frame: 1000, every: 1 }.wants(1000));
 }
 
 #[test]
@@ -1434,5 +1434,71 @@ fn bench_4k_multi_clip_scrub_across_ram_tiers() {
             _ => {}
         }
         drop(c);
+    }
+}
+
+/// A seek far into a GOP decodes the run-up from the sync sample, but a hardware decoder need
+/// not copy those pictures back: only the last [`RUN_UP_KEPT`] before the wanted one are handed
+/// back (stepping back a frame finds them cached), and an earlier one starts again.
+#[test]
+fn a_run_up_hands_back_only_the_pictures_near_the_wanted_one() {
+    for delay in [0, 24] {
+        let s = samples(300, 250, delay, false);
+        let c = GopCache::new(None);
+        assert_eq!(index_of(&c.frame(&s, 200_000).expect("frame")), 200);
+        let cached: Vec<i64> = c.shared.state.lock().unwrap().frames.keys().map(|p| p / 1000).filter(|p| *p <= 200).collect();
+        assert_eq!(cached.first(), Some(&(200 - RUN_UP_KEPT as i64)), "delay {delay}: {cached:?}");
+        assert_eq!(cached.len(), RUN_UP_KEPT + 1, "delay {delay}: {cached:?}");
+        let resets = s.resets.load(Ordering::Relaxed);
+        // a step back is cached, the next frame carries on
+        assert_eq!(index_of(&c.frame(&s, 199_000).expect("frame")), 199);
+        assert_eq!(index_of(&c.frame(&s, 201_000).expect("frame")), 201);
+        assert_eq!(s.resets.load(Ordering::Relaxed), resets);
+        // one the run-up left out is decoded afresh, exactly
+        assert_eq!(index_of(&c.frame(&s, 100_000).expect("frame")), 100);
+        assert_eq!(s.resets.load(Ordering::Relaxed), resets + 1);
+        // a short step forward hands back everything on the way
+        assert_eq!(index_of(&c.frame(&s, 110_000).expect("frame")), 110);
+        assert_eq!(index_of(&c.frame(&s, 105_000).expect("frame")), 105);
+        assert_eq!(s.resets.load(Ordering::Relaxed), resets + 1);
+    }
+}
+
+#[test]
+fn run_up_from_leaves_out_only_long_run_ups() {
+    let s = samples(300, 250, 0, false);
+    assert_eq!(run_up_from(&s, usize::MAX, 200), i64::MIN, "no decoder running");
+    assert_eq!(run_up_from(&s, 190, 200), i64::MIN, "a short run");
+    assert_eq!(run_up_from(&s, 0, 10), i64::MIN, "near the sync sample");
+    assert_eq!(run_up_from(&s, 0, 200), (200 - RUN_UP_KEPT as i64) * 1000);
+    let k = Keep { from: 5000, at: 0, frame: 1000, every: 2 };
+    assert!(!k.wants(4000) && k.wants(6000) && !k.wants(7000), "the run-up, then the rhythm");
+}
+
+/// While the playhead is dragged, a far jump into a long GOP shows its sync sample's picture (or
+/// a cached one nearer) at once, instead of decoding the whole run-up; the exact frame follows
+/// when the drag stops, and a slow drag forward still shows every picture.
+#[test]
+fn scrubbing_stands_in_with_a_quick_picture() {
+    use filmcraft_media::cancel::with_scrub;
+    for delay in [0, 24] {
+        let s = samples(300, 250, delay, false);
+        let c = GopCache::new(None);
+        let scrub = |t: i64| with_scrub(true, || index_of(&c.frame(&s, t).expect("frame")));
+        assert_eq!(scrub(200_000), 0, "delay {delay}: the sync sample's picture");
+        assert_eq!(s.decodes.load(Ordering::Relaxed), 1, "delay {delay}: one sample decoded");
+        assert_eq!(scrub(205_000), 0, "delay {delay}: cached, not decoded again");
+        assert_eq!(s.decodes.load(Ordering::Relaxed), 1);
+        // the drag stops: the exact frame
+        assert_eq!(index_of(&c.frame(&s, 205_000).expect("frame")), 205);
+        // dragging on slowly decodes on, exactly
+        assert_eq!(scrub(207_000), 207, "delay {delay}");
+        // dragging back finds the run-up's last pictures cached
+        assert_eq!(scrub(195_000), 195, "delay {delay}");
+        // a jump to the next GOP: its sync sample
+        assert_eq!(scrub(290_000), 250, "delay {delay}");
+        // and exact requests still are
+        assert_eq!(index_of(&c.frame(&s, 120_000).expect("frame")), 120);
+        assert_eq!(index_of(&c.frame(&s, 290_000).expect("frame")), 290);
     }
 }

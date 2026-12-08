@@ -158,8 +158,16 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   (~7 ms each) though only every other one is shown. `GopCache` now tells the decoder playback's
   rhythm (`keep_for`: the step between recent draft requests, in frames; `VideoDecoder::set_keep`,
   `Keep::wants`) and Media Foundation decodes the others without reading them back (`left_out`,
-  "not read back" in the decoder notes). An exact request for a sample fed in draft mode starts
-  again (`draft_to`), so a paused frame is the one asked for.
+  "not read back" in the decoder notes). Any run-up to a picture far into a GOP (a paused frame
+  after a click, a seek, playback starting there) reads back only the last `RUN_UP_KEPT` (15)
+  pictures before it (`run_up_from`, `Keep::from`); a request for one left out starts again
+  (`left_before` in `continues`). An exact request for a sample fed in draft mode starts again
+  (`draft_to`), so a paused frame is the one asked for.
+- Scrubbing (`scrubFrom` sets `S.scrubbing`; `frame`'s `scrub`, the engine's
+  `cancel::with_scrub`): `GopCache::scrub_frame` decodes on when the running decoder is within
+  `SCRUB_REACH` (8) samples, else shows the cached picture nearer than the sync sample, else the
+  sync sample's picture alone; the drag's end asks for the exact frame. Nothing above the
+  decoder caches video frames by time, so a stand-in never outlives the drag.
 - The 0.4.9 report: decode 63 fps but the player drew 2.7 of 30 (0.4.8: 21), not reproduced here
   (no Media Foundation; drawing on the CPU is as before, ~100 ms a 1080×1920 HLG picture on 4
   cores). Since then the check's player line also gives one worker in order, the drawing alone,
