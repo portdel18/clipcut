@@ -1113,27 +1113,63 @@ async function openCaptionsPanel() {
     try { const l = localStorage.getItem('clipcut.lang'); if (l) $('#cap-lang').value = l; } catch (_) {}
   }
   if (!CAP.presets) {
-    try {
-      CAP.presets = await invoke('caption_presets');
-      const box = $('#cap-styles');
-      for (const p of CAP.presets) {
-        const b = document.createElement('button');
-        b.className = 'text-style cap';
-        b.title = `${p.name} captions`;
-        const st = p.style;
-        b.innerHTML = `<span>${p.name}</span>`;
-        const span = b.querySelector('span');
-        span.style.color = st.color;
-        if (st.background) span.style.background = st.backgroundColor;
-        if (st.outline) span.style.webkitTextStroke = `1px ${st.outlineColor}`;
-        if (st.font === 'Noto Serif') span.style.fontFamily = 'Georgia, serif';
-        b.addEventListener('click', () => edit('set_caption_style', { style: st }));
-        box.appendChild(b);
-      }
-    } catch (e) { /* the presets stay hidden */ }
+    try { CAP.presets = await invoke('caption_presets'); } catch (e) { CAP.presets = []; }
+    renderCapPresets();
   }
   renderCaptionsPanel();
   loadWords();
+}
+/** The looks to pick from: ClipCut's, then the person's own (`mine`, with a remove button). */
+function renderCapPresets() {
+  const box = $('#cap-styles');
+  box.innerHTML = '';
+  for (const p of CAP.presets || []) {
+    const b = document.createElement('button');
+    b.className = 'text-style cap';
+    b.title = p.mine ? `${p.name}: your caption style` : `${p.name} captions`;
+    const st = p.style;
+    const span = document.createElement('span');
+    span.textContent = p.name;
+    span.style.color = st.color || '#ffffff';
+    if (st.background && st.backgroundColor) {
+      const a = st.backgroundOpacity === undefined || st.backgroundColor.length > 7 ? '' : Math.round(clamp(st.backgroundOpacity, 0, 100) * 2.55).toString(16).padStart(2, '0');
+      span.style.background = st.backgroundColor + a;
+    }
+    if (st.outline) span.style.webkitTextStroke = `1px ${st.outlineColor || '#000000'}`;
+    if (st.font) span.style.fontFamily = st.font === 'Noto Serif' ? 'Georgia, serif' : `"${st.font}", sans-serif`;
+    b.appendChild(span);
+    b.addEventListener('click', () => edit('set_caption_style', { style: st }));
+    if (p.mine) {
+      const x = document.createElement('span');
+      x.className = 'remove';
+      x.textContent = '×';
+      x.title = `Remove ${p.name} from your caption styles`;
+      x.addEventListener('click', async e => {
+        e.stopPropagation();
+        let mine;
+        try { mine = await invoke('remove_caption_style', { name: p.name }); } catch (err) { toast(err, true); return; }
+        CAP.presets = CAP.presets.filter(q => !q.mine).concat(mine);
+        renderCapPresets();
+      });
+      b.appendChild(x);
+    }
+    box.appendChild(b);
+  }
+}
+/** Keeps the captions' look as a style of the person's own, named in the box beside the button. */
+async function saveCapStyle() {
+  const st = S.tl && S.tl.captions && S.tl.captions.style;
+  const box = $('#cap-save-name');
+  const name = box.value.trim();
+  if (!st) return;
+  if (!name) { toast('Type a name for the style first.', true); box.focus(); return; }
+  let mine;
+  try { mine = await invoke('save_caption_style', { name, style: st }); } catch (e) { toast(e, true); return; }
+  CAP.presets = (CAP.presets || []).filter(q => !q.mine).concat(mine);
+  renderCapPresets();
+  box.value = '';
+  box.blur();
+  toast(`Saved the caption style “${name}”. It's with the looks in every project.`);
 }
 /* The captions' look, one control per setting (presets above set many at once). Dragged sliders
    send their latest value, one undo step per drag. */
@@ -5062,6 +5098,8 @@ click('#check-copy', copyCheck);
 click('#colour-check', checkColour);
 click('#check-close', () => $('#check-dlg').close());
 $('#proxy-auto').addEventListener('change', e => setAutoProxies(e.target.checked));
+$('#cap-save').addEventListener('click', saveCapStyle);
+$('#cap-save-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveCapStyle(); } });
 $('#proxy-use').addEventListener('change', e => edit('set_proxies', { on: e.target.checked }));
 // the player's quality is the viewer's own choice
 try { const q = localStorage.getItem('clipcut.quality'); if (q && [...$('#quality').options].some(o => o.value === q)) $('#quality').value = q; } catch (_) {}

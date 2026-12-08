@@ -88,7 +88,10 @@ remote `upstream`). Read `README.md` for what it is and the roadmap.
   `transitions.rs`). A new edit that moves main-track clips must use `group_follow`.
   The Captions panel's style controls (`buildCapStyle` / `syncCapStyle`) send
   `set_caption_style` keys (`backgroundOpacity` is joined with `backgroundColor` into the
-  engine's `#rrggbbaa`; `merge` makes a dragged slider one undo step). While playing, the
+  engine's `#rrggbbaa`; `merge` makes a dragged slider one undo step). "Save style" keeps the
+  whole look as one of the person's own (`save_caption_style`: `caption-styles.json` in the
+  settings folder, read by `saved_caption_styles`, which takes only known keys of the right kind);
+  `caption_presets` lists them after ClipCut's with `mine`, and their chips have a remove button. While playing, the
   transcript box scrolls itself (`keepWordInView`, never the panel) until the person scrolls it
   (`followWords(false)`; "Follow the playback" or the next play brings it back).
   Whisper models can't be downloaded from this sandbox (Hugging Face is blocked): test with

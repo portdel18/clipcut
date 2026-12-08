@@ -58,7 +58,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub use animations::{ANIMATIONS_IN, ANIMATIONS_OUT, AnimView, TextAnimations, text_animations};
-pub use captions::{CaptionStyleView, CaptionView, CaptionsView, ModelView, TranscribeJob, WordView, caption_presets, download_model, speech_models};
+pub use captions::{
+    CaptionStyleView, CaptionView, CaptionsView, ModelView, TranscribeJob, WordView, caption_presets, download_model, remove_caption_style, save_caption_style,
+    saved_caption_styles, speech_models,
+};
 pub use channels::{ChannelLevels, ChannelsView};
 pub use colour::{ADJUST, ColourView, looks};
 pub use colour_check::{ColourReport, ColourVideo, Saturation, colour_check};

@@ -701,6 +701,8 @@ fn main() {
             captioning::set_caption_style,
             captioning::set_captions_on,
             captioning::caption_presets,
+            captioning::save_caption_style,
+            captioning::remove_caption_style,
             captioning::pick_captions_path,
             captioning::export_captions
         ])
